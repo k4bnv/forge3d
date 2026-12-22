@@ -235,8 +235,12 @@ def turned(v, f, name: str, picture: np.ndarray) -> tuple[np.ndarray, float]:
     return best
 
 
-def paint(v, f, uv, pictures: dict[str, np.ndarray], size: int, log=lambda s: None, check=lambda: None) -> Image.Image:
-    """Texture from the views themselves. What no view shows takes the color of the nearest painted spot."""
+def paint(v, f, uv, pictures: dict[str, np.ndarray], size: int, log=lambda s: None, check=lambda: None,
+          scale: int = 1) -> Image.Image:
+    """Texture from the views themselves. What no view shows takes the color of the nearest painted spot.
+
+    `scale`: how many times the pictures were enlarged.
+    """
     from scipy.spatial import cKDTree
     from .meshops import dilate
     from .postprocess import vertex_normals
@@ -263,20 +267,25 @@ def paint(v, f, uv, pictures: dict[str, np.ndarray], size: int, log=lambda s: No
         # trust fades towards outlines and depth steps, where picture and mesh disagree most
         steps = cv2.dilate(depth, np.ones((3, 3), np.uint8)) - cv2.erode(depth, np.ones((3, 3), np.uint8)) > 0.04
         inner = cv2.distanceTransform((seen & ~steps).astype(np.uint8), cv2.DIST_L2, 5) / (0.012 * RENDER)
-        p = points @ axes.T
-        at = _pixels(p, RENDER)
         facing = np.clip((normal @ axes[2] - 0.15) / 0.85, 0, 1)
+        ours = np.flatnonzero(facing > 0)
+        facing = facing[ours]
+        p = points[ours] @ axes.T
+        at = _pixels(p, RENDER)
         front = _pick(cv2.dilate(depth, np.ones((3, 3), np.uint8)), at, cv2.INTER_NEAREST) - p[:, 2] < 0.012 + 0.02 * (1 - facing)
+        ours, facing, at = ours[front], facing[front], at[front]
+        if not len(ours):
+            continue
         to = at + _pick(shift, at)
         x0, y0, x1, y1 = _box(picture[..., 3] > 127)
         to = np.stack([x0 + (to[:, 0] - box[0]) * (x1 - x0) / (box[2] - box[0]),
                        y0 + (to[:, 1] - box[1]) * (y1 - y0) / (box[3] - box[1])], 1).astype(np.float32) - 0.5
         # the outermost pixels are mixed with the background of the sheet
-        inside = cv2.distanceTransform((picture[..., 3] > 127).astype(np.uint8), cv2.DIST_L2, 5) - 1.5
-        inside /= max(0.006 * max(x1 - x0, y1 - y0), 1.5)
-        weight = (facing ** 4 * front * np.clip(_pick(inner, at), 0.05, 1) * np.clip(_pick(inside, to), 0, 1)).astype(np.float32)
-        color += _pick(picture[..., :3], to, cv2.INTER_CUBIC).astype(np.float32) * weight[:, None]
-        trust += weight
+        inside = cv2.distanceTransform((picture[..., 3] > 127).astype(np.uint8), cv2.DIST_L2, 5) - 1.5 * scale
+        inside /= max(0.006 * max(x1 - x0, y1 - y0), 1.5 * scale)
+        weight = (facing ** 4 * np.clip(_pick(inner, at), 0.05, 1) * np.clip(_pick(inside, to), 0, 1)).astype(np.float32)
+        color[ours] += _pick(picture[..., :3], to, cv2.INTER_CUBIC).astype(np.float32) * weight[:, None]
+        trust[ours] += weight
     good = trust > 1e-3
     if (trust > 0.02).sum() < 6:
         raise RuntimeError("The views do not fit the shape. Check their names.")

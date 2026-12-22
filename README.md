@@ -59,7 +59,7 @@ Models leave RAM and VRAM after each run. Turn on **Keep models in RAM** in the 
 
 | Weights | Size | License |
 |---|---|---|
-| Hunyuan3D-2 Turbo shape + texture | 4.6 + 11.2 GB | Tencent Hunyuan Community License. **Not valid in the EU, the UK and South Korea** |
+| Hunyuan3D-2 Turbo shape + texture | 4.6 + 7.2 GB, plus 4 GB for Remove light and shadows | Tencent Hunyuan Community License. **Not valid in the EU, the UK and South Korea** |
 | Hunyuan3D-2 Full shape | 4.6 GB | same |
 | Hunyuan3D-2mv Turbo shape (several views) | 4.6 GB | same |
 | Real-ESRGAN x4 | 65 MB | BSD 3-Clause |
@@ -81,7 +81,9 @@ Drop one picture that shows the object from several sides on a plain or transpar
 
 - Needed: the front and at least one of left, back and right. The model was tested with four of them
 - The shape comes from Hunyuan3D-2mv, which knows only those four sides. Top and bottom views add color, not shape
-- The color is projected straight from your pictures, so the texture weights are not needed. Places that no view shows take the color of the nearest visible spot
+- The color is projected straight from your pictures, so the texture paint weights are not needed. Places that no view shows take the color of the nearest visible spot
+- **Sharpen texture** enlarges the views with Real-ESRGAN: twice for a 2048 texture, four times for 4096. This is the setting that helps most
+- **Remove light and shadows** evens out broad shading in the views. Small highlights painted on glass or metal stay
 - Draw all views at the same scale, without perspective. Where the views contradict each other, details end up in the wrong place
 - **Repaint** and **Rebuild mesh** of such a model use the same pictures again
 

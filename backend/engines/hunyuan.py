@@ -211,6 +211,63 @@ class HunyuanEngine(Engine):
         flush()
         return Image.fromarray(render.uv_inpaint(merged, mask))
 
+    def views(self, pictures: dict, p: dict, ready: dict) -> dict:
+        """Prepare pictures of the object for projection: even out the light, then enlarge.
+
+        `ready` has a file per view that keeps the evened picture, for Rebuild mesh and Repaint.
+        """
+        import cv2
+        add_paths("hunyuan3d")
+        ctx = self.ctx
+        out = {k: im.convert("RGBA") for k, im in pictures.items()}
+        self.make_room()
+        if p.get("delight"):
+            ctx.stage(PAINT_STAGES[0])
+            for i, (k, im) in enumerate(list(out.items())):
+                if ready[k].exists():
+                    out[k] = Image.open(ready[k]).convert("RGBA")
+                else:
+                    ctx.log(f"View {i + 1} of {len(out)}: {k}")
+                    out[k] = self._even_light(im)
+                    out[k].save(ready[k])
+        if p.get("upscale"):
+            ctx.stage(SHARPEN)
+            scale = views_scale(p)
+            # the network must not see the background, or its color creeps into the edges
+            filled = []
+            for im in out.values():
+                arr = np.array(im)
+                solid = cv2.erode((arr[..., 3] > 127).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+                filled.append(Image.fromarray(meshops.dilate(arr[..., :3], solid)))
+            for (k, im), large in zip(list(out.items()), self._sharpen(filled)):
+                # finer than the texture would only leave jagged lines
+                large = large.resize((im.width * scale, im.height * scale), Image.LANCZOS)
+                large.putalpha(im.getchannel("A").resize(large.size, Image.BICUBIC))
+                out[k] = large
+        self.make_room()
+        return out
+
+    def _even_light(self, image):
+        """Delight works at 512 px. Only its broad changes of lightness are used, the detail stays."""
+        import cv2
+        small = imaging.square_crop(image, 1.15, 512)
+        before, after = (cv2.cvtColor(np.asarray(im.convert("RGB")).astype(np.float32) / 255, cv2.COLOR_RGB2LAB)[..., 0]
+                         for im in (small, self._delight(small)))
+        inside = (cv2.erode(np.asarray(small)[..., 3], np.ones((5, 5), np.uint8)) > 200).astype(np.float32)
+        change = cv2.GaussianBlur((after - before) * inside, (0, 0), 10) / (cv2.GaussianBlur(inside, (0, 0), 10) + 1e-3)
+        arr = np.array(image)
+        # back to the frame of the picture: the inverse of square_crop
+        ys, xs = np.nonzero(arr[..., 3] > 200)
+        half = (max(np.ptp(xs), np.ptp(ys)) + 1) * 1.15 / 2
+        left, top = (xs.min() + xs.max() + 1) / 2 - half, (ys.min() + ys.max() + 1) / 2 - half
+        k = 2 * half / 512
+        change = cv2.warpAffine(change, np.array([[k, 0, left], [0, k, top]]), (arr.shape[1], arr.shape[0]),
+                                flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        lab = cv2.cvtColor(arr[..., :3].astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+        lab[..., 0] = np.clip(lab[..., 0] + change, 0, 100)
+        arr[..., :3] = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB) * 255 + 0.5, 0, 255).astype(np.uint8)
+        return Image.fromarray(arr, "RGBA")
+
     def _sharpen(self, images):
         """512 px views to 2048 px: plain resizing would leave 2K textures blurry."""
         net = self.part("Real-ESRGAN", upscale.load, 0.5)
@@ -312,6 +369,11 @@ def _feather(render, res: int, elev: float, azim: float) -> torch.Tensor:
     distance = cv2.distanceTransform((~step & seen).astype(np.uint8), cv2.DIST_L2, 5)
     t = np.clip(distance / (res * FEATHER), 0.02, 1)
     return torch.from_numpy((t * t * (3 - 2 * t)).astype(np.float32)).cuda()[..., None]
+
+
+def views_scale(p: dict) -> int:
+    """How many times larger than the originals the prepared pictures are."""
+    return max(1, min(4, int(p["texture_size"]) // 1024)) if p.get("upscale") else 1
 
 
 def same_scale(views: dict, size: int = 512, margin: float = 0.15) -> dict:

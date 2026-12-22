@@ -25,7 +25,9 @@ def stages_for(job: dict) -> list[str]:
     p = job["params"]
     paint = list(hunyuan.PAINT_STAGES)
     if any(Path(job["out"]).glob("view-*.png")):
-        paint = [VIEWS]
+        paint = ([paint[0]] if p.get("delight") else []) + ([hunyuan.SHARPEN] if p.get("upscale") else []) + [VIEWS]
+        if job["action"] == "rebuild":
+            return [POST] + (paint if p["texture"] else []) + [EXPORT]
     elif p.get("upscale"):
         paint.insert(3, hunyuan.SHARPEN)
     if job["action"] == "paint":
@@ -82,12 +84,12 @@ class Runner:
             if (source / "detail.npz").exists():
                 self.detail = postprocess.Detail.load(source / "detail.npz")
         if job["action"] == "paint" and views:
-            mesh = self.project(v, f, views, p, ctx)
+            mesh = self.project(v, f, views, p, ctx, out)
         elif job["action"] == "paint":
             mesh = meshops.textured(*self.engine("hunyuan3d", ctx).paint(v, f, image, p))
         elif job["action"] == "rebuild":
             ctx.stage(POST)
-            mesh, v, f = self.rebuild(source, v, f, p, ctx, views)
+            mesh, v, f = self.rebuild(source, v, f, p, ctx, views, out)
         else:
             engine = self.engine(job["engine"], ctx)
             if views:
@@ -98,7 +100,7 @@ class Runner:
             ctx.stage(POST)
             mesh, v, f = self.finish(raw, p, ctx)
             if views and p["texture"]:
-                mesh = self.project(v, f, views, p, ctx)
+                mesh = self.project(v, f, views, p, ctx, out)
             elif job["engine"] == "hunyuan3d" and p["texture"]:
                 (out / "preview.glb").write_bytes(
                     meshops.to_glb(meshops.smooth_normals(mesh, p["smooth_angle"])))
@@ -138,20 +140,24 @@ class Runner:
         ctx.check()
         return meshops.taubin(v, f, smooth)
 
-    def project(self, v, f, views: dict, p: dict, ctx, stage: bool = True):
+    def project(self, v, f, views: dict, p: dict, ctx, out: Path):
         """Unwrap and take the color straight from the pictures."""
         from . import meshops
+        from .engines.hunyuan import views_scale
         from .views import paint
-        if stage:
-            ctx.stage(VIEWS)
+        if p.get("delight") or p.get("upscale"):
+            ready = {k: out / f"light-{k}.png" for k in views}       # evened out by an earlier run
+            views = self.engine("hunyuan3d", ctx).views(views, p, ready)
+        ctx.stage(VIEWS)
         ctx.progress(0.1, "UV unwrap (xatlas)")
         uv_v, uv_f, uv = meshops.unwrap(v, f)
         ctx.check()
         ctx.progress(0.5, "projecting the views")
-        image = paint(uv_v, uv_f, uv, {k: np.asarray(im) for k, im in views.items()}, int(p["texture_size"]), ctx.log, ctx.check)
+        image = paint(uv_v, uv_f, uv, {k: np.asarray(im) for k, im in views.items()}, int(p["texture_size"]),
+                      ctx.log, ctx.check, views_scale(p))
         return meshops.textured(uv_v, uv_f, uv, image)
 
-    def rebuild(self, source: Path, v, f, p: dict, ctx, views: dict):
+    def rebuild(self, source: Path, v, f, p: dict, ctx, views: dict, out: Path):
         """New topology for a finished model. The color comes from its own texture."""
         import trimesh
         from . import meshops, postprocess
@@ -166,7 +172,7 @@ class Runner:
         if old.visual.material.baseColorTexture is None:
             return meshops.plain(v, f), v, f
         if views:
-            return self.project(v, f, views, p, ctx, stage=False), v, f
+            return self.project(v, f, views, p, ctx, out), v, f
         return self.bake(v, f, *postprocess.texels(old), p, ctx), v, f
 
     def bake(self, v, f, points, colors, cell: float, p: dict, ctx):

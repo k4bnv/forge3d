@@ -272,7 +272,9 @@ class Profiles(unittest.TestCase):
         self.assertEqual(required_components("hunyuan3d", {"texture": False}), ["hy_shape_turbo"])
         self.assertNotIn("trellis2_hd", required_components("trellis2", {"resolution": 512}))
         self.assertIn("trellis2_hd", required_components("trellis2", {"resolution": 1024}))
-        self.assertEqual(required_components("hunyuan3d", {"variant": "mv", "texture": True}), ["hy_shape_mv"])
+        self.assertEqual(required_components("hunyuan3d", {"variant": "mv", "texture": False}), ["hy_shape_mv"])
+        self.assertEqual(required_components("hunyuan3d", {"variant": "mv", "delight": False, "upscale": True}), ["hy_shape_mv", "esrgan"])
+        self.assertEqual(required_components("hunyuan3d", {"delight": True}), ["hy_shape_turbo", "hy_paint", "hy_delight"])
         self.assertIn("esrgan", required_components("hunyuan3d", {"upscale": True}))
 
 
@@ -314,6 +316,20 @@ class Server(unittest.TestCase):
     def upload(self, data):
         body = (b'--X\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n\r\n' + data + b"\r\n--X--\r\n")
         return self.call("/api/upload", raw=body, headers={"Content-Type": "multipart/form-data; boundary=X"})
+
+    def test_weights_from_another_component_count(self):
+        from unittest import mock
+        from backend import server
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "repo_dir", lambda _: Path(tmp)):
+            name = "hunyuan3d-delight-v2-0/model.bin"
+            (Path(tmp) / name).parent.mkdir()
+            (Path(tmp) / name).write_bytes(b"1234")
+            stamp = {"revision": server.COMPONENTS["hy_paint"]["revision"], "files": {name: 4}}
+            (Path(tmp) / ".complete-hy_paint").write_text(json.dumps(stamp))
+            self.assertTrue(server.downloads.ready("hy_delight"))
+            self.assertFalse(server.downloads.ready("hy_paint"))
+            (Path(tmp) / name).write_bytes(b"12")
+            self.assertFalse(server.downloads.ready("hy_delight"))
 
     def test_upload_and_prepare(self):
         code, up = self.upload(png(ball_on(0)))

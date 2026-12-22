@@ -207,7 +207,7 @@ const F = {
   texture: check(params, 'texture', 'Texture', onParam),
   normal_map: check(params, 'normal_map', 'Normal map', onParam, 'Brings back the small detail that was lost with the polygons'),
   texture_size: select(params, 'texture_size', 'Texture Size', [[1024, '1024 × 1024'], [2048, '2048 × 2048'], [4096, '4096 × 4096']], onParam),
-  upscale: check(params, 'upscale', 'Sharpen texture (Real-ESRGAN)', onParam, 'Enlarges the painted views four times with a neural network. Without it 2048 and 4096 textures look blurry'),
+  upscale: check(params, 'upscale', 'Sharpen texture (Real-ESRGAN)', onParam, 'Enlarges the painted views or your own views with a neural network. Without it 2048 and 4096 textures look blurry'),
   delight: check(params, 'delight', 'Remove light and shadows (Delight)', onParam, 'Keeps highlights and shadows of the picture out of the texture. Turn it off if colors shift'),
   smooth_angle: slider(params, 'smooth_angle', 'Smooth angle, °', { min: 0, max: 180, hint: 'Edges sharper than this angle stay hard' }, onParam),
   taubin: slider(params, 'taubin', 'Shape smoothing', { min: 0, max: 50, hint: 'Taubin passes. Removes ripples, but small detail too' }, onParam),
@@ -224,8 +224,9 @@ function applyPreset(key) {
 }
 function missing() {
   const r = server.requirements[engine];
-  if (multi()) return r.views.filter((k) => !server.components[k].ready);
-  const keys = [...(engine === 'hunyuan3d' && params.variant === 'full' ? r.full : r.shape), ...(params.resolution > 512 ? r.detail : []), ...(params.texture ? r.paint : []), ...(params.texture && params.upscale ? r.upscale : [])];
+  const extra = params.texture ? [...(params.delight ? r.delight : []), ...(params.upscale ? r.upscale : [])] : [];
+  if (multi()) return [...r.views, ...extra].filter((k) => !server.components[k].ready);
+  const keys = [...(engine === 'hunyuan3d' && params.variant === 'full' ? r.full : r.shape), ...(params.resolution > 512 ? r.detail : []), ...(params.texture ? r.paint : []), ...extra];
   return keys.filter((k) => !server.components[k].ready);
 }
 
@@ -244,7 +245,7 @@ function syncFields() {
   F.resolution.el.hidden = engine !== 'trellis2';
   F.steps.el.hidden = engine === 'spar3d';
   F.texture_size.el.hidden = F.normal_map.el.hidden = !params.texture;
-  F.upscale.el.hidden = F.delight.el.hidden = !hy || !params.texture || multi();
+  F.upscale.el.hidden = F.delight.el.hidden = !hy || !params.texture;
   for (const b of $('presets').children) {
     const v = presetValues(b.value);
     b.setAttribute('aria-pressed', Object.keys(v).every((k) => params[k] === v[k]));
@@ -308,7 +309,7 @@ function buildEngines() {
 // --------------------------------------------------------------- weights
 function renderModels() {
   for (const [key, r] of Object.entries(server.requirements)) {
-    const need = [...r.shape, ...r.detail, ...r.paint];
+    const need = [...r.shape, ...r.detail, ...r.paint, ...r.delight];
     const ready = need.filter((k) => server.components[k].ready).length;
     $(`state-${key}`).textContent = ready === need.length ? 'on disk' : ready ? 'partly on disk' : 'not downloaded';
   }

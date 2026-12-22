@@ -44,11 +44,14 @@ COMPONENTS: dict[str, dict] = {
         "files": ["hunyuan3d-dit-v2-mv-turbo/config.yaml",
                   "hunyuan3d-dit-v2-mv-turbo/model.fp16.safetensors"],
     },
+    "hy_delight": {
+        "title": "Hunyuan3D-2 Delight (removes light and shadows)", "gb": 4.0, "repo": "tencent/Hunyuan3D-2",
+        "revision": "9cd649ba6913f7a852e3286bad86bfa9a2d83dcf", "files": ["hunyuan3d-delight-v2-0/*"],
+    },
     "hy_paint": {
-        "title": "Hunyuan3D-2 Texture Paint (turbo + delight)", "gb": 11.2, "repo": "tencent/Hunyuan3D-2",
+        "title": "Hunyuan3D-2 Texture Paint (turbo)", "gb": 7.2, "repo": "tencent/Hunyuan3D-2",
         "revision": "9cd649ba6913f7a852e3286bad86bfa9a2d83dcf",
-        "files": ["hunyuan3d-delight-v2-0/*",
-                  "hunyuan3d-paint-v2-0-turbo/scheduler/*",
+        "files": ["hunyuan3d-paint-v2-0-turbo/scheduler/*",
                   "hunyuan3d-paint-v2-0-turbo/unet/config.json",
                   "hunyuan3d-paint-v2-0-turbo/unet/diffusion_pytorch_model.bin",
                   "hunyuan3d-paint-v2-0-turbo/vae/*"],
@@ -131,13 +134,18 @@ ENGINES: dict[str, dict] = {
 
 
 def paint_components(params: dict) -> list[str]:
-    return ["hy_paint"] + (["esrgan"] if params.get("upscale") else [])
+    return ["hy_paint"] + views_components(params)
+
+
+def views_components(params: dict) -> list[str]:
+    """For colors taken from the pictures themselves."""
+    return (["hy_delight"] if params.get("delight", True) else []) + (["esrgan"] if params.get("upscale") else [])
 
 
 def required_components(engine: str, params: dict) -> list[str]:
     if engine == "hunyuan3d":
         if params.get("variant") == "mv":       # its colors come from the pictures
-            return ["hy_shape_mv"]
+            return ["hy_shape_mv"] + (views_components(params) if params.get("texture", True) else [])
         need = ["hy_shape_full" if params.get("variant") == "full" else "hy_shape_turbo"]
         if params.get("texture", True):
             need += paint_components(params)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fnmatch
 import json
 import mimetypes
 import multiprocessing as mp
@@ -34,7 +35,7 @@ from pydantic import BaseModel, Field
 
 from . import imaging, profiles, views
 from .config import (COMPONENTS, ENGINES, FRONTEND, GB, OUTPUTS, ROOT, UPLOADS, WORK_DIR,
-                     paint_components, repo_dir, required_components)
+                     paint_components, repo_dir, required_components, views_components)
 
 ID = re.compile(r"^[0-9a-f]{12}$")
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
@@ -83,11 +84,17 @@ class Downloads:
 
     def ready(self, key: str) -> bool:
         spec = COMPONENTS[key]
-        stamp = repo_dir(spec["repo"]) / f".complete-{key}"
+        folder = repo_dir(spec["repo"])
+        own = folder / f".complete-{key}"
+        files: dict[str, int] = {}
         try:
-            info = json.loads(stamp.read_text())
-            return info["revision"] == spec["revision"] and all(
-                (stamp.parent / n).stat().st_size == s for n, s in info["files"].items())
+            # the files may have come with another component of the same repository
+            for stamp in [own] if own.exists() else folder.glob(".complete-*"):
+                info = json.loads(stamp.read_text())
+                if info["revision"] == spec["revision"]:
+                    files.update(info["files"])
+            needed = [[n for n in files if fnmatch.fnmatch(n, pattern)] for pattern in spec["files"]]
+            return all(needed) and all((folder / n).stat().st_size == files[n] for group in needed for n in group)
         except (OSError, ValueError, KeyError):
             return False
 
@@ -490,6 +497,7 @@ def state() -> dict:
                                  "detail": ["trellis2_hd"] if e == "trellis2" else [],
                                  "paint": ["hy_paint"] if e == "hunyuan3d" else [],
                                  "views": ["hy_shape_mv"] if e == "hunyuan3d" else [],
+                                 "delight": ["hy_delight"] if e == "hunyuan3d" else [],
                                  "upscale": ["esrgan"] if e == "hunyuan3d" else []} for e in ENGINES},
             "job": jobs.snapshot(), "log": hub.history, "stats": system_stats(),
             "token": bool(downloads.token)}
@@ -567,7 +575,7 @@ def new_output(image, source: Path | None = None) -> tuple[str, object]:
     out = OUTPUTS / uid
     out.mkdir(parents=True)
     image.save(out / "input.png")
-    for view in source.glob("view-*.png") if source else ():
+    for view in [*source.glob("view-*.png"), *source.glob("light-*.png")] if source else ():
         shutil.copy(view, out)
     return uid, out
 
@@ -587,7 +595,7 @@ def generate_from_views(req: Generate) -> dict:
         if name != "skip":
             shutil.copy(file, out / f"view-{name}.png")
     params = req.params.model_dump()
-    params.update(variant="mv", steps=min(params["steps"], 20), upscale=False, delight=False)
+    params.update(variant="mv", steps=min(params["steps"], 20))
     jobs.submit({"id": uid, "action": "full", "engine": req.engine, "params": params,
                  "image": str(out / "input.png"), "out": str(out)}, required_components(req.engine, params))
     return {"id": uid}
@@ -626,7 +634,7 @@ def repaint(req: Repaint) -> dict:
     engine = json.loads((src / "meta.json").read_text(encoding="utf-8"))["engine"]
     jobs.submit({"id": uid, "action": "paint", "engine": engine, "params": req.params.model_dump(),
                  "source": str(src), "image": str(out / "input.png"), "out": str(out)},
-                [] if own else paint_components(req.params.model_dump()))
+                (views_components if own else paint_components)(req.params.model_dump()))
     return {"id": uid}
 
 
@@ -643,8 +651,10 @@ def rebuild(req: Rebuild) -> dict:
     old = json.loads((src / "meta.json").read_text(encoding="utf-8"))
     # what the model was generated with stays, only the mesh settings are new
     params = {**req.params.model_dump(), **{k: old["params"][k] for k in KEPT if k in old["params"]}}
+    views_used = params["texture"] and any(src.glob("view-*.png"))
     jobs.submit({"id": uid, "action": "rebuild", "engine": old["engine"], "params": params,
-                 "source": str(src), "image": str(out / "input.png"), "out": str(out)}, [])
+                 "source": str(src), "image": str(out / "input.png"), "out": str(out)},
+                views_components(params) if views_used else [])
     return {"id": uid}
 
 
