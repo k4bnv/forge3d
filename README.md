@@ -8,8 +8,13 @@ Turn one image into a textured 3D model (`.glb`, `.obj`) on your own PC. A local
 - **No compiler needed:** no Visual Studio, no CUDA Toolkit. The rasterizers and sparse convolutions that normally need building are replaced with Numba and PyTorch code
 - **Image preparation:** background removal, black background keying, shadow lift, gamma
 - **Mesh tools:** polygon limit, smoothing, UV unwrap, texture baking
+- **Sharp textures up to 4096:** Hunyuan3D-2 paints 512 px views; Real-ESRGAN enlarges them four times before baking
 - **3D viewer:** shaded, clay, matcap, wireframe, normals
 - **History:** reopen, repaint or delete earlier results
+
+The same model at 2048 × 2048 without and with **Sharpen texture**:
+
+![Texture without and with Real-ESRGAN](docs/texture.jpg)
 
 ## Install
 
@@ -44,9 +49,9 @@ What has been tested, all on one RTX 4060 8 GB:
 
 RTX 50 cards get PyTorch 2.7 with CUDA 12.8, all others PyTorch 2.6 with CUDA 12.6. To choose yourself, run `set FORGE3D_CUDA=cu128` (or `cu126`) before `install.bat`. AMD and Intel cards are not supported.
 
-Times on the RTX 4060: Hunyuan3D-2 Balanced about 60 s, Maximum detail about 125 s, TRELLIS about 65 s.
+Times on the RTX 4060: Hunyuan3D-2 Balanced about 65 s, Maximum detail about 130 s, TRELLIS about 65 s.
 
-Models leave RAM after each run. Turn on **Keep models in RAM** in the top bar if you generate often: the next run starts faster, but 10 to 20 GB of RAM stays busy.
+Models leave RAM and VRAM after each run. Turn on **Keep models in RAM** in the top bar if you generate often: the next run starts faster, but 10 to 20 GB of RAM stays busy.
 
 ## Model weights and licenses
 
@@ -54,11 +59,12 @@ Models leave RAM after each run. Turn on **Keep models in RAM** in the top bar i
 |---|---|---|
 | Hunyuan3D-2 Turbo shape + texture | 4.6 + 11.2 GB | Tencent Hunyuan Community License. **Not valid in the EU, the UK and South Korea** |
 | Hunyuan3D-2 Full shape | 4.6 GB | same |
+| Real-ESRGAN x4 | 65 MB | BSD 3-Clause |
 | TRELLIS image-large + DINOv2 | 3.6 GB | MIT, Apache 2.0 |
 | SPAR3D + DINOv2 | 7.9 GB | Stability AI Community License. Accept it on HuggingFace and enter a token in the app |
 | BiRefNet or ISNet (background) | 0.2 GB each | see [rembg](https://github.com/danielgatis/rembg) |
 
-The code in this repository is under the [MIT license](LICENSE); the bundled Three.js is MIT too. The repository contains neither weights nor the code of the models above. `install.bat` downloads the code at pinned commits, the app downloads the weights. Their licenses apply to you and to what you generate.
+The code in this repository is under the [MIT license](LICENSE); the bundled Three.js is MIT too. The repository contains neither weights nor the code of the models above. `install.bat` downloads the code at pinned commits, the app downloads the weights. `backend/upscale.py` rewrites the network definition of [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN). Their licenses apply to you and to what you generate.
 
 Differences from the original models: TRELLIS color comes from the mesh decoder instead of rendered Gaussians, so it is slightly softer. Hunyuan3D-2 texture uses the turbo paint model. Delight keeps the colors of your picture and only evens out the lighting.
 
@@ -67,6 +73,7 @@ Differences from the original models: TRELLIS color comes from the mesh decoder 
 - **Out of video memory:** close games, choose a smaller profile, or lower Octree Resolution.
 - **Dark edges of an object on black disappear:** lower Black threshold.
 - **Dents or holes in shadows:** raise Shadow Lift to 0.4–0.6.
+- **Texture Size:** 2048 is enough for most models. 4096 is slightly crisper up close, takes about 10 s longer and makes files several times larger.
 - **Colors look wrong:** turn off Delight and press Repaint.
 - **The shape misreads the picture:** try another Seed or the Full variant.
 
@@ -82,6 +89,7 @@ backend/
   imaging.py           background, shadow lift, gamma
   meshops.py           decimation, smoothing, UV, baking, export
   raster.py            Numba rasterizer
+  upscale.py           Real-ESRGAN for the painted views
   engines/             hunyuan.py, trellis.py, spar3d.py
   shims/               replacements for extensions that need a compiler
 frontend/              plain HTML, CSS and JS with Three.js, no build step

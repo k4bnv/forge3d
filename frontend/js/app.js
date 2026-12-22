@@ -22,7 +22,7 @@ async function api(path, body, method = 'POST') {
 const prep = { background: 'auto', threshold: 10, shadow_lift: 0.3, gamma: 1 };
 const params = {
   variant: 'turbo', seed: 42, steps: 8, guidance: 5, octree: 320, texture: true, delight: true,
-  target_faces: 40000, texture_size: 1024, taubin: 0, smooth_angle: 45,
+  target_faces: 40000, texture_size: 1024, upscale: true, taubin: 0, smooth_angle: 45,
 };
 let engine = 'hunyuan3d';
 let server = null;         // /api/state
@@ -166,14 +166,15 @@ const F = {
   seed: slider(params, 'seed', 'Seed', { min: 0, max: 2147483647, button: dice }, onParam),
   target_faces: slider(params, 'target_faces', 'Target Polycount', { min: 1000, max: 200000, step: 1000, hint: 'Triangle limit after decimation' }, onParam),
   texture: check(params, 'texture', 'Texture', onParam),
-  texture_size: select(params, 'texture_size', 'Texture Size', [[1024, '1024 × 1024'], [2048, '2048 × 2048']], onParam),
+  texture_size: select(params, 'texture_size', 'Texture Size', [[1024, '1024 × 1024'], [2048, '2048 × 2048'], [4096, '4096 × 4096']], onParam),
+  upscale: check(params, 'upscale', 'Sharpen texture (Real-ESRGAN)', onParam, 'Enlarges the painted views four times with a neural network. Without it 2048 and 4096 textures look blurry'),
   delight: check(params, 'delight', 'Remove light and shadows (Delight)', onParam, 'Keeps highlights and shadows of the picture out of the texture. Turn it off if colors shift'),
   smooth_angle: slider(params, 'smooth_angle', 'Smooth angle, °', { min: 0, max: 180, hint: 'Edges sharper than this angle stay hard' }, onParam),
   taubin: slider(params, 'taubin', 'Shape smoothing', { min: 0, max: 50, hint: 'Taubin passes. Removes ripples, but small detail too' }, onParam),
 };
 $('image-fields').append(...['background', 'threshold', 'shadow_lift', 'gamma'].map((k) => F[k].el));
 $('gen-fields').append(...['variant', 'steps', 'guidance', 'octree', 'seed'].map((k) => F[k].el));
-$('mesh-fields').append(...['target_faces', 'smooth_angle', 'taubin', 'texture', 'texture_size', 'delight'].map((k) => F[k].el));
+$('mesh-fields').append(...['target_faces', 'smooth_angle', 'taubin', 'texture', 'texture_size', 'upscale', 'delight'].map((k) => F[k].el));
 
 const presetValues = (key) => ({ ...server.presets[key].common, ...server.presets[key][engine] });
 function applyPreset(key) {
@@ -183,7 +184,7 @@ function applyPreset(key) {
 }
 function missing() {
   const r = server.requirements[engine];
-  const keys = [...(engine === 'hunyuan3d' && params.variant === 'full' ? r.full : r.shape), ...(params.texture ? r.paint : [])];
+  const keys = [...(engine === 'hunyuan3d' && params.variant === 'full' ? r.full : r.shape), ...(params.texture ? r.paint : []), ...(params.texture && params.upscale ? r.upscale : [])];
   return keys.filter((k) => !server.components[k].ready);
 }
 
@@ -191,12 +192,14 @@ function syncFields() {
   if (!server) return;
   const hy = engine === 'hunyuan3d';
   F.steps.limits(1, hy && params.variant === 'turbo' ? 20 : hy ? 100 : 50);
+  if (!hy) params.texture_size = Math.min(params.texture_size, 2048);     // their color comes from the mesh, 4K adds nothing
+  F.texture_size.el.querySelector('option[value="4096"]').disabled = !hy;
   for (const f of Object.values(F)) f.sync();
   F.threshold.el.hidden = !(prep.background === 'black' || (prep.background === 'auto' && (!image || usedMode === 'black')));
   F.variant.el.hidden = F.octree.el.hidden = !hy;
   F.steps.el.hidden = engine === 'spar3d';
   F.texture_size.el.hidden = !params.texture;
-  F.delight.el.hidden = !hy || !params.texture;
+  F.upscale.el.hidden = F.delight.el.hidden = !hy || !params.texture;
   for (const b of $('presets').children) {
     const v = presetValues(b.value);
     b.setAttribute('aria-pressed', Object.keys(v).every((k) => params[k] === v[k]));
@@ -206,7 +209,7 @@ function syncFields() {
   const need = missing();
   const size = need.reduce((s, k) => s + server.components[k].gb, 0);
   $('need').hidden = !need.length;
-  $('need').textContent = `Weights to download first: ${size.toFixed(1)} GB`;
+  $('need').textContent = `Weights to download first: ${size < 0.1 ? `${Math.round(size * 1024)} MB` : `${size.toFixed(1)} GB`}`;
   $('go').disabled = !image?.prepared || !!job;
   $('go').textContent = job ? 'Working' : 'Create model';
   $('repaint').disabled = $('profile').disabled = $('gpu-select').disabled = !!job;

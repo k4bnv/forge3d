@@ -31,7 +31,43 @@ def select(siblings, spec):
             yield s.rfilename, int(s.size or 0)
 
 
+def fetch_url(key: str, spec: dict) -> int:
+    """A single file from a plain URL, verified by sha256."""
+    import hashlib
+    import urllib.request
+
+    name = spec["files"][0]
+    path = repo_dir(spec["repo"]) / name
+    part = path.with_name(name + ".part")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    digest, done, start, shown = hashlib.sha256(), 0, time.time(), 0.0
+    try:
+        with urllib.request.urlopen(spec["url"], timeout=60) as r, open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length", 0))
+            emit(type="file", name=name, size=total)
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if time.time() - shown > 0.5:
+                    shown = time.time()
+                    emit(type="progress", done=done, total=total, speed=done / max(shown - start, 0.1))
+        if digest.hexdigest() != spec["sha256"]:
+            raise RuntimeError("checksum mismatch, try again")
+        part.replace(path)
+        (path.parent / f".complete-{key}").write_text(
+            json.dumps({"revision": spec["revision"], "files": {name: done}}))
+        emit(type="done", total=done)
+        return 0
+    except Exception as exc:
+        part.unlink(missing_ok=True)
+        emit(type="error", code="failed", message=f"{type(exc).__name__}: {exc}")
+        return 1
+
+
 def main(key: str) -> int:
+    if "url" in COMPONENTS[key]:
+        return fetch_url(key, COMPONENTS[key])
     from huggingface_hub import HfApi, hf_hub_download
     from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 

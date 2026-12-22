@@ -23,7 +23,8 @@ def repo_dir(repo: str) -> Path:
     return MODELS_DIR / repo.replace("/", "--")
 
 
-# A component is a set of files from one HuggingFace repository at a pinned revision.
+# A component is a set of files from one HuggingFace repository at a pinned revision,
+# or a single file with a url and a checksum.
 COMPONENTS: dict[str, dict] = {
     "hy_shape_turbo": {
         "title": "Hunyuan3D-2 Shape (turbo)", "gb": 4.6, "repo": "tencent/Hunyuan3D-2",
@@ -48,6 +49,13 @@ COMPONENTS: dict[str, dict] = {
         # The .safetensors next to this .bin is a DIFFERENT checkpoint (weights differ by up to
         # 0.1); Tencent's own code loads the .bin. The text/image encoders of the
         # paint model are not used at inference (2.6 GB saved).
+    },
+    "esrgan": {
+        "title": "Real-ESRGAN x4 (sharper Hunyuan3D-2 textures)", "gb": 0.07, "repo": "xinntao/Real-ESRGAN",
+        "revision": "v0.1.0", "files": ["RealESRGAN_x4plus.pth"],
+        # not on HuggingFace: one file from the author's GitHub release
+        "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
+        "sha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
     },
     "trellis": {
         "title": "TRELLIS image-large", "gb": 2.5, "repo": "microsoft/TRELLIS-image-large",
@@ -92,11 +100,15 @@ ENGINES: dict[str, dict] = {
 }
 
 
+def paint_components(params: dict) -> list[str]:
+    return ["hy_paint"] + (["esrgan"] if params.get("upscale") else [])
+
+
 def required_components(engine: str, params: dict) -> list[str]:
     if engine == "hunyuan3d":
         need = ["hy_shape_full" if params.get("variant") == "full" else "hy_shape_turbo"]
         if params.get("texture", True):
-            need.append("hy_paint")
+            need += paint_components(params)
         return need
     if engine == "trellis":
         return ["trellis", "dinov2_reg"]

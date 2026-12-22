@@ -22,10 +22,13 @@ POST, EXPORT = "Mesh post-processing", "Exporting"
 def stages_for(job: dict) -> list[str]:
     from .engines import hunyuan, spar3d, trellis
     p = job["params"]
+    paint = list(hunyuan.PAINT_STAGES)
+    if p.get("upscale"):
+        paint.insert(3, hunyuan.SHARPEN)
     if job["action"] == "paint":
-        return hunyuan.PAINT_STAGES + [EXPORT]
+        return paint + [EXPORT]
     if job["engine"] == "hunyuan3d":
-        return hunyuan.SHAPE_STAGES + [POST] + (hunyuan.PAINT_STAGES if p["texture"] else []) + [EXPORT]
+        return hunyuan.SHAPE_STAGES + [POST] + (paint if p["texture"] else []) + [EXPORT]
     return (trellis if job["engine"] == "trellis" else spar3d).STAGES + [POST, EXPORT]
 
 
@@ -146,6 +149,10 @@ def main(inbox, outbox, cancel) -> None:
             send({"type": "done", "result": runner.run(job)})
             continue
         except BaseException as exc:
+            if runner is None:      # PyTorch itself did not start, so nothing below can be imported
+                send({"type": "error", "message": f"PyTorch could not start: {exc}",
+                      "trace": traceback.format_exc()})
+                continue
             from .engines.base import Cancelled
             import torch
             cancelled = isinstance(exc, Cancelled)

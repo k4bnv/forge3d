@@ -8,12 +8,14 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from .. import imaging, meshops
+from .. import imaging, meshops, upscale
 from ..config import COMPONENTS, repo_dir
+from ..memory import flush
 from .base import Context, Engine, RawMesh, add_paths, fast_init, track_scheduler
 
 SHAPE_STAGES = ["Analyzing image", "Generating shape", "Decoding volume"]
 PAINT_STAGES = ["Removing baked light", "Normal maps", "Painting views", "Baking texture"]
+SHARPEN = "Sharpening views"        # optional, after "Painting views"
 
 AZIMUTHS = [0, 90, 180, 270, 0, 180]
 ELEVATIONS = [0, 0, 0, 0, 90, -90]
@@ -156,7 +158,7 @@ class HunyuanEngine(Engine):
         v, f, uv = meshops.unwrap(v, f)
         ctx.progress(0.5, "normals and positions")
         self.mm.room(3.0)       # the renderer allocates outside on_gpu()
-        render = mesh_render.MeshRender(default_resolution=size, texture_size=size)
+        render = mesh_render.MeshRender(default_resolution=min(size, 2048), texture_size=size)
         render.load_mesh(trimesh.Trimesh(v, f, process=False, visual=trimesh.visual.TextureVisuals(uv=uv)))
         views = list(zip(ELEVATIONS, AZIMUTHS))
         normals = [render.render_normal(e, a, use_abs_coor=True, return_type="pl") for e, a in views]
@@ -165,20 +167,52 @@ class HunyuanEngine(Engine):
         ctx.stage("Painting views")
         images = self._multiview(ref, normals, positions, int(p["seed"]))
 
+        if p.get("upscale"):
+            ctx.stage(SHARPEN)
+            images = self._sharpen(images)
+
         ctx.stage("Baking texture")
-        textures, weights = [], []
-        for i, (view, (e, a)) in enumerate(zip(images, views)):
-            tex, cos, _ = render.back_project(view.resize((size, size), Image.LANCZOS), e, a)
-            textures.append(tex.cpu())
-            weights.append((WEIGHTS[i] * cos ** 4).cpu())
-            ctx.step(i + 1, len(images) + 1, "view")
-        render.to("cpu")
-        merged, trust = render.fast_bake_texture(textures, weights)
-        mask = (trust.squeeze(-1).numpy() * 255).astype(np.uint8)
-        texture = render.uv_inpaint(merged, mask)
-        del render, textures, weights
+        texture = self._bake(render, images, size)
+        del render
         self.make_room()
-        return v, f, uv, Image.fromarray(texture)
+        return v, f, uv, texture
+
+    def _bake(self, render, images, size: int):
+        """Project the views onto the texture and blend them by viewing angle.
+
+        Adds the views up one by one: keeping all twelve maps, as upstream does,
+        takes 1.6 GB at 4096.
+        """
+        res = min(size, 3072)       # 3072 px per view already exceed the texel density of a 4K texture
+        merged = torch.zeros(size, size, 3, device="cuda")
+        trust = torch.zeros(size, size, 1, device="cuda")
+        for i, (view, e, a) in enumerate(zip(images, ELEVATIONS, AZIMUTHS)):
+            pixels = torch.from_numpy(np.array(view.convert("RGB").resize((res, res), Image.LANCZOS)))
+            tex, cos, _ = render.back_project(pixels.cuda().float() / 255, e, a)
+            weight = WEIGHTS[i] * cos ** 4
+            new = weight > 0
+            if (new & (trust == 0)).sum() > 0.01 * new.sum():      # adds something not painted yet
+                merged += tex * weight
+                trust += weight
+            del pixels, tex, cos, weight, new
+            self.ctx.step(i + 1, len(images) + 1, "view")
+        merged = (merged / trust.clamp(min=1e-8)).cpu()
+        mask = (trust > 1e-8).squeeze(-1).cpu().numpy().astype(np.uint8) * 255
+        del trust
+        render.to("cpu")
+        flush()
+        return Image.fromarray(render.uv_inpaint(merged, mask))
+
+    def _sharpen(self, images):
+        """512 px views to 2048 px: plain resizing would leave 2K textures blurry."""
+        net = self.part("Real-ESRGAN", upscale.load, 0.5)
+        out = []
+        with self.mm.on_gpu("Real-ESRGAN fp16", net):
+            for i, im in enumerate(images):
+                out.append(self.mm.retry_oom(lambda tile: upscale.upscale(net, im, tile, self.ctx.check),
+                                             [512, 256, 128], "Real-ESRGAN"))
+                self.ctx.step(i + 1, len(images), "view")
+        return out
 
     def _delight(self, ref):
         """Remove baked lighting, keep the colors of the picture."""

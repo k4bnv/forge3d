@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 
 from . import imaging, profiles
 from .config import (COMPONENTS, ENGINES, FRONTEND, GB, OUTPUTS, ROOT, UPLOADS, WORK_DIR,
-                     repo_dir, required_components)
+                     paint_components, repo_dir, required_components)
 
 ID = re.compile(r"^[0-9a-f]{12}$")
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
@@ -427,7 +427,8 @@ class Params(BaseModel):
     texture: bool = True
     delight: bool = True
     target_faces: int = Field(40000, ge=500, le=500000)
-    texture_size: Literal[1024, 2048] = 1024
+    texture_size: Literal[1024, 2048, 4096] = 1024
+    upscale: bool = True
     taubin: int = Field(0, ge=0, le=50)
     smooth_angle: float = Field(45, ge=0, le=180)
 
@@ -472,7 +473,8 @@ def state() -> dict:
     return {"engines": ENGINES, "presets": profiles.presets(settings.profile), "hardware": settings.describe(), "components": downloads.describe(),
             "requirements": {e: {"shape": required_components(e, {"texture": False}),
                                  "full": required_components(e, {"variant": "full", "texture": False}),
-                                 "paint": ["hy_paint"] if e == "hunyuan3d" else []} for e in ENGINES},
+                                 "paint": ["hy_paint"] if e == "hunyuan3d" else [],
+                                 "upscale": ["esrgan"] if e == "hunyuan3d" else []} for e in ENGINES},
             "job": jobs.snapshot(), "log": hub.history, "stats": system_stats(),
             "token": bool(downloads.token)}
 
@@ -545,6 +547,9 @@ def generate(req: Generate) -> dict:
     image, _ = prepare_image(req.prepare)
     uid, out = new_output(image)
     params = req.params.model_dump()
+    if req.engine != "hunyuan3d":
+        params["texture_size"] = min(params["texture_size"], 2048)
+        params["upscale"] = False
     jobs.submit({"id": uid, "action": "full", "engine": req.engine, "params": params,
                  "image": str(out / "input.png"), "out": str(out)},
                 required_components(req.engine, params))
@@ -565,7 +570,7 @@ def repaint(req: Repaint) -> dict:
     engine = json.loads((src / "meta.json").read_text(encoding="utf-8"))["engine"]
     jobs.submit({"id": uid, "action": "paint", "engine": engine, "params": req.params.model_dump(),
                  "geometry": str(src / "geometry.npz"), "image": str(out / "input.png"), "out": str(out)},
-                ["hy_paint"])
+                paint_components(req.params.model_dump()))
     return {"id": uid}
 
 
