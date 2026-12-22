@@ -1,0 +1,91 @@
+# Forge3D
+
+Turn one image into a textured 3D model (`.glb`, `.obj`) on your own PC. A local web app for Windows 10/11 and NVIDIA cards, built to work with 8 GB of VRAM.
+
+- **Three models in one interface:** Hunyuan3D-2 (shape and texture as separate steps), TRELLIS, SPAR3D
+- **No compiler needed:** no Visual Studio, no CUDA Toolkit. The rasterizers and sparse convolutions that normally need building are replaced with Numba and PyTorch code
+- **Image preparation:** background removal, black background keying, shadow lift, gamma
+- **Mesh tools:** polygon limit, smoothing, UV unwrap, texture baking
+- **3D viewer:** shaded, clay, matcap, wireframe, normals
+
+## Install
+
+You need an NVIDIA driver (560 or newer, 570 or newer for RTX 50) and Python 3.10, 3.11 or 3.12 x64 (`winget install Python.Python.3.12`). 32 GB of RAM is recommended.
+
+1. Run `install.bat`. Everything goes into `.venv` inside the project folder, and it is safe to run again.
+2. Run `run.bat`. The app opens at http://127.0.0.1:7860. Options: `run.bat --port 8000 --no-browser`.
+
+Model weights download on first use, or ahead of time from **Model weights** in the app.
+
+If the project path is longer than 90 characters, both scripts run it through a folder link in `%LOCALAPPDATA%\Forge3D`, because Windows cannot load some DLLs from long paths.
+
+## Graphics cards
+
+The app picks a memory profile by the VRAM of your card. You can change it in the top bar. A smaller profile than your card has also leaves more VRAM for other programs.
+
+| Profile | What changes |
+|---|---|
+| 4 GB | Hunyuan3D-2 shape without texture; TRELLIS with color |
+| 6 GB | Everything works, lower octree resolution by default |
+| 8 GB | One network in VRAM at a time |
+| 12 GB | Networks stay in VRAM while they fit, higher defaults |
+| 16 GB, 24 GB | Highest resolution and polygon defaults |
+
+What has been tested, all on one RTX 4060 8 GB:
+
+- 8 GB profile: Hunyuan3D-2 Turbo and Full, TRELLIS
+- 4 GB and 6 GB profiles: with PyTorch limited to 3.4 and 5.2 GB
+- 12 GB profile: the logic that keeps networks in VRAM, on the 8 GB card
+- CUDA 12.8 build for RTX 50: runs, but not tried on an actual RTX 50
+- **Not tested:** cards with 12 GB or more, several GPUs in one PC, SPAR3D with real weights
+
+RTX 50 cards get PyTorch 2.7 with CUDA 12.8, all others PyTorch 2.6 with CUDA 12.6. To choose yourself, run `set FORGE3D_CUDA=cu128` (or `cu126`) before `install.bat`. AMD and Intel cards are not supported.
+
+Times on the RTX 4060: Hunyuan3D-2 Balanced about 60 s, Maximum detail about 125 s, TRELLIS about 65 s.
+
+## Model weights and licenses
+
+| Weights | Size | License |
+|---|---|---|
+| Hunyuan3D-2 Turbo shape + texture | 4.6 + 11.2 GB | Tencent Hunyuan Community License. **Not valid in the EU, the UK and South Korea** |
+| Hunyuan3D-2 Full shape | 4.6 GB | same |
+| TRELLIS image-large + DINOv2 | 3.6 GB | MIT, Apache 2.0 |
+| SPAR3D + DINOv2 | 7.9 GB | Stability AI Community License. Accept it on HuggingFace and enter a token in the app |
+| BiRefNet or ISNet (background) | 0.2 GB each | see [rembg](https://github.com/danielgatis/rembg) |
+
+The code in this repository is under the [MIT license](LICENSE); the bundled Three.js is MIT too. The repository contains neither weights nor the code of the models above. `install.bat` downloads the code at pinned commits, the app downloads the weights. Their licenses apply to you and to what you generate.
+
+Differences from the original models: TRELLIS color comes from the mesh decoder instead of rendered Gaussians, so it is slightly softer. Hunyuan3D-2 texture uses the turbo paint model. Delight keeps the colors of your picture and only evens out the lighting.
+
+## Tips
+
+- **Out of video memory:** close games, choose a smaller profile, or lower Octree Resolution.
+- **Dark edges of an object on black disappear:** lower Black threshold.
+- **Dents or holes in shadows:** raise Shadow Lift to 0.4–0.6.
+- **Colors look wrong:** turn off Delight and press Repaint.
+- **The shape misreads the picture:** try another Seed or the Full variant.
+
+## Layout
+
+```
+backend/
+  server.py            HTTP and WebSocket API, job queue, downloads
+  worker.py            GPU process: the stages of one generation
+  memory.py            VRAM manager
+  profiles.py          GPU memory profiles and presets
+  config.py            models and pinned weight revisions
+  imaging.py           background, shadow lift, gamma
+  meshops.py           decimation, smoothing, UV, baking, export
+  raster.py            Numba rasterizer
+  engines/             hunyuan.py, trellis.py, spar3d.py
+  shims/               replacements for extensions that need a compiler
+frontend/              plain HTML, CSS and JS with Three.js, no build step
+scripts/               model code download, environment check, short path link
+tests/                 run without the GUI, render a result to PNG
+```
+
+Run without the GUI:
+
+```powershell
+.venv\Scripts\python -m tests.run_job hunyuan3d picture.png preset=balanced profile=8 lift=0.4
+```

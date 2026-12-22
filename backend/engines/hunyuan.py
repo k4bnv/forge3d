@@ -1,0 +1,299 @@
+"""Hunyuan3D-2 in two independent steps: shape generation, then texture paint."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+from .. import imaging, meshops
+from ..config import COMPONENTS, repo_dir
+from .base import Context, Engine, RawMesh, add_paths, fast_init, track_scheduler
+
+SHAPE_STAGES = ["Analyzing image", "Generating shape", "Decoding volume"]
+PAINT_STAGES = ["Removing baked light", "Normal maps", "Painting views", "Baking texture"]
+
+AZIMUTHS = [0, 90, 180, 270, 0, 180]
+ELEVATIONS = [0, 0, 0, 0, 90, -90]
+WEIGHTS = [1, 0.1, 0.5, 0.1, 0.05, 0.05]
+BOUND = 1.01
+
+
+class HunyuanEngine(Engine):
+    # ---------------------------------------------------------------- loading
+    def _load_shape(self, variant: str):
+        add_paths("hunyuan3d")
+        from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+        spec = COMPONENTS["hy_shape_full" if variant == "full" else "hy_shape_turbo"]
+        config, weights = (repo_dir(spec["repo"]) / f for f in spec["files"])
+        with fast_init(torch.float16):
+            pipe = Hunyuan3DDiTFlowMatchingPipeline.from_single_file(
+                str(weights), str(config), device="cpu", dtype=torch.float16, use_safetensors=True)
+        pipe.vae.encoder = None     # only needed for training
+        for m in (pipe.vae, pipe.model, pipe.conditioner):
+            m.eval().requires_grad_(False)
+        return pipe
+
+    def _load_delight(self):
+        from diffusers import EulerAncestralDiscreteScheduler, StableDiffusionInstructPix2PixPipeline
+        folder = repo_dir("tencent/Hunyuan3D-2") / "hunyuan3d-delight-v2-0"
+        pipe = StableDiffusionInstructPix2PixPipeline.from_pretrained(
+            folder, torch_dtype=torch.float16, safety_checker=None, local_files_only=True)
+        pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config)
+        pipe.set_progress_bar_config(disable=True)
+        return pipe
+
+    def _load_paint(self):
+        """Assemble the paint pipeline by hand.
+
+        The stock loader keeps the 7.3 GB fp32 checkpoint in RAM and executes code
+        from the model folder; here it is memory-mapped and copied straight to fp16.
+        """
+        add_paths("hunyuan3d")
+        from diffusers import AutoencoderKL, DDIMScheduler, LCMScheduler, UNet2DConditionModel
+        from hy3dgen.texgen.hunyuanpaint.pipeline import HunyuanPaintPipeline
+        from hy3dgen.texgen.hunyuanpaint.unet.modules import UNet2p5DConditionModel
+        folder = repo_dir("tencent/Hunyuan3D-2") / "hunyuan3d-paint-v2-0-turbo"
+        cfg = json.loads((folder / "unet" / "config.json").read_text(encoding="utf-8"))
+        with fast_init(torch.float16):
+            unet = UNet2p5DConditionModel(UNet2DConditionModel(**cfg))
+        unet.load_state_dict(torch.load(folder / "unet" / "diffusion_pytorch_model.bin", map_location="cpu",
+                                        mmap=True, weights_only=True), strict=True)
+        unet = unet.to(torch.float16).eval().requires_grad_(False)
+        vae = AutoencoderKL.from_pretrained(folder / "vae", torch_dtype=torch.float16,
+                                            local_files_only=True, use_safetensors=False)
+        pipe = HunyuanPaintPipeline(
+            vae=vae.eval(), text_encoder=None, tokenizer=None, unet=unet, feature_extractor=None,
+            scheduler=DDIMScheduler.from_pretrained(folder / "scheduler"))
+        pipe.scheduler = LCMScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+        pipe.set_turbo(True)
+        pipe.set_progress_bar_config(disable=True)
+        return pipe
+
+    # ------------------------------------------------------------------ shape
+    @torch.no_grad()
+    def shape(self, image, p: dict) -> RawMesh:
+        ctx, mm = self.ctx, self.mm
+        variant = p.get("variant", "turbo")
+        name = f"Hunyuan3D-2 Shape {variant}"
+        other = [k for k in self.parts if k.startswith("Hunyuan3D-2 Shape") and k != name]
+        if other:
+            self.drop(*other)
+
+        ctx.stage("Analyzing image")
+        pipe = self.part(name, lambda: self._load_shape(variant), 6)
+        inputs = pipe.prepare_image(image)
+        picture = inputs.pop("image")
+        embedded = getattr(pipe.model, "guidance_embed", False) is True
+        with mm.on_gpu("DINOv2", pipe.conditioner):
+            cond = pipe.encode_cond(image=picture, additional_cond_inputs=inputs,
+                                    do_classifier_free_guidance=not embedded, dual_guidance=False)
+
+        ctx.stage("Generating shape")
+        from hy3dgen.shapegen.pipelines import retrieve_timesteps
+        steps, scale = int(p["steps"]), float(p["guidance"])
+        with mm.on_gpu("DiT fp16", pipe.model):
+            times, _ = retrieve_timesteps(pipe.scheduler, steps, "cuda", sigmas=np.linspace(0, 1, steps))
+            gen = torch.Generator("cpu").manual_seed(int(p["seed"]))
+            latents = torch.randn((1, *pipe.vae.latent_shape), generator=gen, dtype=torch.float32)
+            latents = latents.to("cuda", torch.float16)
+            guidance = torch.tensor([scale], device="cuda", dtype=torch.float16) if embedded else None
+            for i, t in enumerate(times):
+                x = latents if embedded else torch.cat([latents] * 2)
+                ts = t.expand(x.shape[0]).to(latents.dtype) / pipe.scheduler.config.num_train_timesteps
+                pred = pipe.model(x, ts, cond, guidance=guidance)
+                if not embedded:
+                    c, u = pred.chunk(2)
+                    pred = u + scale * (c - u)
+                latents = pipe.scheduler.step(pred, t, latents).prev_sample
+                ctx.step(i + 1, len(times))
+            if not torch.isfinite(latents).all():
+                raise RuntimeError("The model returned NaN. Try another seed.")
+            latents = latents.cpu()
+        del cond
+
+        ctx.stage("Decoding volume")
+        octree = int(p["octree"])
+        with mm.on_gpu("ShapeVAE", pipe.vae):
+            z = pipe.vae(latents.to("cuda") / pipe.vae.scale_factor)
+            first = mm.chunk(per_item_bytes=24_000, lo=8_000, hi=250_000)
+            grid = mm.retry_oom(lambda n: decode_volume(pipe.vae.geo_decoder, z, octree, n, ctx),
+                                [first, max(first // 3, 4000), 2000], "Volume decoder")
+            del z
+        self.make_room()
+
+        ctx.log("Marching Cubes on the CPU")
+        from skimage.measure import marching_cubes
+        if not (grid.min() < 0 < grid.max()):
+            raise RuntimeError("No surface found. Try another seed or more steps.")
+        v, f, _, _ = marching_cubes(grid, 0.0, method="lewiner")
+        # skimage winds the triangles inwards for "positive = inside"
+        return RawMesh(vertices=v / octree * 2 * BOUND - BOUND, faces=f[:, ::-1])
+
+    # ------------------------------------------------------------------ paint
+    @torch.no_grad()
+    def paint(self, v, f, image, p: dict):
+        """Texture a mesh. Returns (vertices, faces, uv, PIL texture)."""
+        add_paths("hunyuan3d")
+        import trimesh
+        from hy3dgen.texgen.differentiable_renderer import mesh_render
+        from ..raster import vertex_inpaint
+        mesh_render.meshVerticeInpaint = lambda tex, mask, vp, vuv, pi, ui: vertex_inpaint(
+            tex.astype(np.float32), np.ascontiguousarray(mask), vp.astype(np.float64),
+            vuv.astype(np.float64), pi.astype(np.int64), ui.astype(np.int64))
+        ctx = self.ctx
+        self.make_room()
+        size = int(p["texture_size"])
+
+        ctx.stage("Removing baked light")
+        ref = imaging.square_crop(image, 1.4, 512)
+        ref = self._delight(ref) if p.get("delight", True) else _on_white(ref)
+
+        ctx.stage("Normal maps")
+        ctx.progress(0.0, "UV unwrap (xatlas)")
+        v, f, uv = meshops.unwrap(v, f)
+        ctx.progress(0.5, "normals and positions")
+        self.mm.room(3.0)       # the renderer allocates outside on_gpu()
+        render = mesh_render.MeshRender(default_resolution=size, texture_size=size)
+        render.load_mesh(trimesh.Trimesh(v, f, process=False, visual=trimesh.visual.TextureVisuals(uv=uv)))
+        views = list(zip(ELEVATIONS, AZIMUTHS))
+        normals = [render.render_normal(e, a, use_abs_coor=True, return_type="pl") for e, a in views]
+        positions = [render.render_position(e, a, return_type="pl") for e, a in views]
+
+        ctx.stage("Painting views")
+        images = self._multiview(ref, normals, positions, int(p["seed"]))
+
+        ctx.stage("Baking texture")
+        textures, weights = [], []
+        for i, (view, (e, a)) in enumerate(zip(images, views)):
+            tex, cos, _ = render.back_project(view.resize((size, size), Image.LANCZOS), e, a)
+            textures.append(tex.cpu())
+            weights.append((WEIGHTS[i] * cos ** 4).cpu())
+            ctx.step(i + 1, len(images) + 1, "view")
+        render.to("cpu")
+        merged, trust = render.fast_bake_texture(textures, weights)
+        mask = (trust.squeeze(-1).numpy() * 255).astype(np.uint8)
+        texture = render.uv_inpaint(merged, mask)
+        del render, textures, weights
+        self.make_room()
+        return v, f, uv, Image.fromarray(texture)
+
+    def _delight(self, ref):
+        """Remove baked lighting, keep the colors of the picture."""
+        import cv2
+        arr = np.array(ref)
+        alpha = cv2.erode(arr[..., 3], np.ones((3, 3), np.uint8))
+        arr[alpha == 0, :3] = 255
+        a = alpha[..., None] / 255.0
+        target = arr[..., :3] / 255.0
+        pipe = self.part("Hunyuan3D-2 Delight", self._load_delight, 6)
+        restore = track_scheduler(pipe.scheduler, self.ctx, 50)
+        try:
+            with self.mm.on_gpu("Delight fp16", pipe.text_encoder, pipe.vae, pipe.unet):
+                out = pipe(prompt="", image=Image.fromarray(arr[..., :3]), height=512, width=512,
+                           generator=torch.manual_seed(42), num_inference_steps=50,
+                           image_guidance_scale=1.5, guidance_scale=1.0).images[0]
+        finally:
+            restore()
+        # Upstream matches mean and deviation per RGB channel, which turns grey metal navy.
+        # Here the network only decides lightness; the color itself comes from the picture.
+        lab = cv2.cvtColor(target.astype(np.float32), cv2.COLOR_RGB2LAB)
+        light = cv2.cvtColor(np.asarray(out).astype(np.float32) / 255, cv2.COLOR_RGB2LAB)[..., 0]
+        inside = alpha > 127
+        s, t = light[inside], lab[..., 0][inside]
+        lab[..., 0] = np.clip((light - s.mean()) * min(1.0, t.std() / max(s.std(), 1e-6)) + t.mean(), 0, 100)
+        fixed = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+        return Image.fromarray(((fixed * a + 1 - a) * 255).astype(np.uint8))
+
+    def _multiview(self, ref, normals, positions, seed: int):
+        pipe = self.part("Hunyuan3D-2 Paint", self._load_paint, 8)
+        unet = pipe.unet
+        base = {0: 12, 90: 40, -90: 36}
+        camera = [(((az // 30) + 9) % 12) // (1 if el == 0 else 3) + base[el]
+                  for az, el in zip(AZIMUTHS, ELEVATIONS)]
+        resized = [im.resize((512, 512)) for im in normals + positions]
+        n = len(normals)
+
+        # The reference branch (unet_dual) sees the same input on every step. Run it
+        # once, keep its features and move its 1.8 GB back to RAM.
+        captured: dict = {}
+        original = unet.forward
+
+        def remember(module, args, kwargs):
+            captured["features"] = kwargs["cross_attention_kwargs"]["condition_embed_dict"]
+
+        def forward(*args, **kwargs):
+            if "features" in captured:
+                return original(*args, condition_embed_dict=captured["features"], **kwargs)
+            out = original(*args, **kwargs)
+            unet.unet_dual.to("cpu")
+            torch.cuda.empty_cache()
+            return out
+
+        hook = unet.unet_dual.register_forward_pre_hook(remember, with_kwargs=True)
+        unet.forward = forward
+        restore = track_scheduler(pipe.scheduler, self.ctx, 10)
+        try:
+            with self.mm.on_gpu("Paint UNet fp16", pipe.vae, unet):
+                pipe.vae.enable_slicing()
+                torch.manual_seed(seed)
+                return pipe([ref], width=512, height=512, num_in_batch=n,
+                            camera_info_gen=[camera], camera_info_ref=[[0]],
+                            normal_imgs=[resized[:n]], position_imgs=[resized[n:]],
+                            generator=torch.Generator("cuda").manual_seed(seed)).images
+        finally:
+            restore()
+            hook.remove()
+            del unet.forward
+            captured.clear()
+
+
+def _on_white(ref):
+    bg = Image.new("RGBA", ref.size, (255, 255, 255, 255))
+    bg.alpha_composite(ref)
+    return bg.convert("RGB")
+
+
+@torch.no_grad()
+def decode_volume(geo_decoder, latents, resolution: int, chunk: int, ctx: Context) -> np.ndarray:
+    """Coarse-to-fine occupancy decoding.
+
+    Hunyuan's default decoder evaluates every grid point (135 M at 512³). Here only
+    cells next to the surface are refined, which needs a few percent of the work.
+    """
+    levels = [resolution]
+    while levels[0] % 2 == 0 and levels[0] // 2 >= 60:
+        levels.insert(0, levels[0] // 2)
+    dev, dtype = latents.device, latents.dtype
+
+    def evaluate(index: torch.Tensor, res: int, level: int) -> torch.Tensor:
+        out = torch.empty(len(index), dtype=torch.float32, device=dev)
+        for s in range(0, len(index), chunk):
+            ctx.check()
+            pts = index[s:s + chunk].float() / res * (2 * BOUND) - BOUND
+            out[s:s + chunk] = geo_decoder(queries=pts[None].to(dtype), latents=latents).float().view(-1)
+            ctx.progress((level + min(1.0, (s + chunk) / len(index))) / len(levels), f"{res}³")
+        return out
+
+    axis = torch.arange(levels[0] + 1, device=dev)
+    index = torch.stack(torch.meshgrid(axis, axis, axis, indexing="ij"), -1).view(-1, 3)
+    grid = evaluate(index, levels[0], 0).view([levels[0] + 1] * 3)
+    del index
+    for level, res in enumerate(levels[1:], 1):
+        high = F.max_pool3d(grid[None, None], 3, 1, 1)[0, 0]
+        low = -F.max_pool3d(-grid[None, None], 3, 1, 1)[0, 0]
+        near = ((high > 0) & (low < 0)) | (grid.abs() < 0.95)
+        del high, low
+        # nearest-neighbour upsampling keeps the sign of cells that are not refined
+        src = (torch.arange(res + 1, device=dev) + 1) // 2
+        fine = grid[src][:, src][:, :, src]
+        active = near[src][:, src][:, :, src]
+        active = F.max_pool3d(active[None, None].half(), 3, 1, 1)[0, 0] > 0
+        index = active.nonzero()
+        del near, active
+        fine[index[:, 0], index[:, 1], index[:, 2]] = evaluate(index, res, level)
+        del index
+        grid = fine
+    return grid.cpu().numpy()

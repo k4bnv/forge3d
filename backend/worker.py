@@ -1,0 +1,165 @@
+"""GPU worker process.
+
+All torch code runs here, not in the GUI server: a driver error or a hard crash
+cannot take the interface down, and killing the process returns every byte of
+VRAM and RAM.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import traceback
+import warnings
+from pathlib import Path
+
+import numpy as np
+
+POST, EXPORT = "Mesh post-processing", "Exporting"
+
+
+def stages_for(job: dict) -> list[str]:
+    from .engines import hunyuan, spar3d, trellis
+    p = job["params"]
+    if job["action"] == "paint":
+        return hunyuan.PAINT_STAGES + [EXPORT]
+    if job["engine"] == "hunyuan3d":
+        return hunyuan.SHAPE_STAGES + [POST] + (hunyuan.PAINT_STAGES if p["texture"] else []) + [EXPORT]
+    return (trellis if job["engine"] == "trellis" else spar3d).STAGES + [POST, EXPORT]
+
+
+class Runner:
+    def __init__(self, send, cancel):
+        self.send, self.cancel = send, cancel
+        self.engines: dict[str, object] = {}
+        self.profile = {"keep": False, "cap_gb": None}
+
+    def engine(self, key: str, ctx):
+        from .engines.hunyuan import HunyuanEngine
+        from .engines.spar3d import Spar3DEngine
+        from .engines.trellis import TrellisEngine
+        for other, eng in self.engines.items():
+            if other != key and eng.parts:
+                ctx.log(f"Unloading from RAM: {', '.join(eng.parts)}")
+                eng.drop()
+        if key not in self.engines:
+            self.engines[key] = {"hunyuan3d": HunyuanEngine, "trellis": TrellisEngine,
+                                 "spar3d": Spar3DEngine}[key]()
+        self.engines[key].bind(ctx)
+        self.engines[key].mm.configure(**self.profile)
+        return self.engines[key]
+
+    def run(self, job: dict) -> dict:
+        from PIL import Image
+        from . import meshops
+        from .engines.base import Context
+
+        ctx = Context(self.send, self.cancel, stages_for(job))
+        self.profile = job.get("profile", self.profile)
+        p, out = job["params"], Path(job["out"])
+        image = Image.open(job["image"]).convert("RGBA")
+        t0 = time.time()
+
+        if job["action"] == "paint":
+            data = np.load(job["geometry"])
+            v, f = data["v"], data["f"]
+            mesh = meshops.textured(*self.engine("hunyuan3d", ctx).paint(v, f, image, p))
+        else:
+            engine = self.engine(job["engine"], ctx)
+            raw = engine.shape(image, p)
+            ctx.stage(POST)
+            mesh, v, f = self.finish(raw, p, ctx)
+            if job["engine"] == "hunyuan3d" and p["texture"]:
+                (out / "preview.glb").write_bytes(
+                    meshops.to_glb(meshops.smooth_normals(mesh, p["smooth_angle"])))
+                self.send({"type": "preview", "file": "preview.glb"})
+                mesh = meshops.textured(*engine.paint(v, f, image, p))
+
+        ctx.stage(EXPORT)
+        mesh = meshops.smooth_normals(mesh, p["smooth_angle"])
+        ctx.progress(0.5)
+        files = meshops.export(mesh, out)
+        np.savez_compressed(out / "geometry.npz", v=v.astype(np.float32), f=f.astype(np.int32))
+        meta = {"id": job["id"], "engine": job["engine"], "action": job["action"], "params": p,
+                "faces": len(mesh.faces), "vertices": len(mesh.vertices), "files": files,
+                "textured": getattr(mesh.visual.material, "baseColorTexture", None) is not None,
+                "seconds": round(time.time() - t0, 1), "created": time.time()}
+        (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        ctx.progress(1.0)
+        ctx.log(f"Done in {meta['seconds']:.0f} s: {meta['faces']:,} faces", "ok")
+        return meta
+
+    def finish(self, raw, p: dict, ctx):
+        """Clean, decimate, unwrap and bake whatever the engine returned."""
+        from . import meshops
+        target, smooth = int(p["target_faces"]), int(p["taubin"])
+        points = colors = None
+        if raw.mesh is not None:
+            meshops.normalize_size(raw.mesh)
+            src_v, src_f = np.asarray(raw.mesh.vertices), np.asarray(raw.mesh.faces)
+            v, f = meshops.process_geometry(src_v, src_f, target, smooth, ctx.log)
+            if not p["texture"]:
+                return meshops.plain(v, f), v, f
+            if len(src_f) <= target and smooth == 0:
+                return raw.mesh, v, f       # keeps SPAR3D's own UVs and normal map
+            ctx.progress(0.4, "transferring color")
+            points, colors = meshops.sample_surface(raw.mesh, 1_500_000)
+        else:
+            src = meshops.normalized(raw.vertices)
+            v, f = meshops.process_geometry(src, raw.faces, target, smooth, ctx.log)
+            if raw.vertex_colors is not None and p["texture"]:
+                points, colors = src, raw.vertex_colors
+        if points is None:
+            return meshops.plain(v, f), v, f
+        ctx.check()
+        ctx.progress(0.5, "UV unwrap (xatlas)")
+        uv_v, uv_f, uv = meshops.unwrap(v, f)
+        ctx.check()
+        ctx.progress(0.8, "baking texture")
+        image = meshops.bake_from_points(uv_v, uv_f, uv, points, colors, int(p["texture_size"]))
+        return meshops.textured(uv_v, uv_f, uv, image), v, f
+
+
+def main(inbox, outbox, cancel) -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:512")
+    os.environ["HF_HUB_OFFLINE"] = "1"      # weights are already on disk
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    warnings.filterwarnings("ignore")
+    logging.getLogger("xformers").setLevel(logging.CRITICAL)    # harmless "no triton" traceback
+    runner = None
+    while True:
+        job = inbox.get()
+        if job is None:
+            return
+        send = lambda m, _id=job["id"]: outbox.put({**m, "job": _id})  # noqa: E731
+        cancelled = False
+        try:
+            if runner is None:
+                send({"type": "log", "level": "info", "text": "Starting PyTorch"})
+                import torch
+                if not torch.cuda.is_available():
+                    raise RuntimeError("CUDA is not available. Update the NVIDIA driver and run install.bat again.")
+                torch.backends.cuda.matmul.allow_tf32 = True
+                runner = Runner(send, cancel)
+            runner.send = send
+            send({"type": "done", "result": runner.run(job)})
+            continue
+        except BaseException as exc:
+            from .engines.base import Cancelled
+            import torch
+            cancelled = isinstance(exc, Cancelled)
+            if cancelled:
+                send({"type": "cancelled"})
+            else:
+                text = str(exc) or type(exc).__name__
+                if isinstance(exc, torch.cuda.OutOfMemoryError):
+                    text = ("Out of video memory. Close games and other programs that use the GPU, "
+                            "choose a smaller GPU memory profile, or lower Octree Resolution and Texture Size.")
+                send({"type": "error", "message": text, "trace": traceback.format_exc()})
+        # the traceback is gone here, so tensors it referenced can be freed
+        from .memory import flush
+        if runner is not None and not cancelled:
+            for eng in runner.engines.values():
+                eng.drop()
+        flush()
