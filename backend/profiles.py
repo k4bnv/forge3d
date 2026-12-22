@@ -62,10 +62,11 @@ def presets(profile: int) -> dict[str, dict]:
         steps, guidance = _TRELLIS[key]
         out[key] = {
             "title": _TITLES[key],
-            "common": {"target_faces": faces, "texture_size": size, "taubin": 0},
+            "common": {"target_faces": faces, "texture_size": size, "taubin": 0, "flatten": 0},
             "hunyuan3d": copy.copy(hunyuan),
             # exists only as a turbo model
-            "hunyuan3d_mv": {**{k: v for k, v in hunyuan.items() if k != "variant"}, "steps": min(hunyuan["steps"], 20)},
+            "hunyuan3d_mv": {**{k: v for k, v in hunyuan.items() if k != "variant"}, "steps": min(hunyuan["steps"], 20),
+                             "flatten": 40},        # its large surfaces come out dented
             "trellis": {"steps": steps, "guidance": guidance, "texture": True},
             "trellis2": {"steps": _TRELLIS2[key][0], "guidance": _TRELLIS2[key][1], "texture": True,
                          "resolution": min(_TRELLIS2[key][2], _TRELLIS2_LIMIT.get(profile, 1536)),

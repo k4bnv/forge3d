@@ -8,7 +8,7 @@ Turn one image into a textured 3D model (`.glb`, `.obj`) on your own PC. A local
 - **No compiler needed:** no Visual Studio, no CUDA Toolkit. The rasterizers and sparse convolutions that normally need building are replaced with Numba and PyTorch code
 - **Several views of one object:** drop a sheet with front, side, back, top and bottom views; the shape and the colors come from all of them
 - **Image preparation:** background removal, black background keying, shadow lift, gamma
-- **Mesh tools:** polygon limit, triangles or quads, smoothing, UV unwrap, texture and normal map baking
+- **Mesh tools:** polygon limit, triangles or quads, smoothing, dent removal, UV unwrap, texture and normal map baking
 - **Rebuild mesh:** change the polygon count, topology or texture size of a finished model in under a minute, without generating it again
 - **Sharp textures up to 4096:** Hunyuan3D-2 paints 512 px views; Real-ESRGAN enlarges them four times before baking
 - **3D viewer:** shaded, clay, matcap, wireframe, normals
@@ -85,6 +85,7 @@ Drop one picture that shows the object from several sides on a plain or transpar
 - The color is projected straight from your pictures, so the texture paint weights are not needed. Places that no view shows take the color of the nearest visible spot
 - **Sharpen texture** enlarges the views with Real-ESRGAN: twice for a 2048 texture, four times for 4096. This is the setting that helps most
 - **Remove light and shadows** evens out broad shading in the views. Small highlights painted on glass or metal stay
+- **Smooth out dents** evens out waves on large surfaces and keeps the edges. It is set to 40 for this model; change it and press **Rebuild mesh** to compare. If the hull is still uneven, try another seed
 - Draw all views at the same scale, without perspective. Where the views contradict each other, details end up in the wrong place
 - **Repaint** and **Rebuild mesh** of such a model use the same pictures again
 
@@ -124,6 +125,7 @@ backend/
   config.py            models and pinned weight revisions
   imaging.py           background, shadow lift, gamma
   views.py             sheets with several views, colors projected from them
+  dents.py             smoothing of shallow dents that keeps the edges
   meshops.py           decimation, smoothing, UV, baking, export
   raster.py            Numba rasterizer
   postprocess.py       normal map baking, quads, data for Rebuild mesh

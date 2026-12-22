@@ -37,6 +37,11 @@ class Detail:
             v, f = fast_simplification.simplify(v, f, target_count=middle, agg=3)
         return cls(v, f, points, normals)
 
+    def flattened(self, strength: float, check=lambda: None) -> "Detail":
+        """The same surface without shallow dents. The original stays as it is, so the strength can be changed later."""
+        from .dents import flatten
+        return Detail.of(*flatten(self.vertices, self.faces, strength, check), len(self.faces))
+
     def save(self, path: Path) -> None:
         # everything fits a cube of 2 units, so 16 bits are exact to 0.00004
         np.savez(path, v=self.vertices.astype(np.float32), f=self.faces.astype(np.int32),

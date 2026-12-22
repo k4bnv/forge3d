@@ -22,7 +22,7 @@ async function api(path, body, method = 'POST') {
 const prep = { background: 'auto', threshold: 10, shadow_lift: 0.3, gamma: 1 };
 const params = {
   variant: 'turbo', seed: 42, steps: 8, guidance: 5, octree: 320, resolution: 1024, texture: true, delight: true,
-  target_faces: 40000, texture_size: 1024, upscale: true, taubin: 0, smooth_angle: 45, topology: 'triangles', normal_map: true,
+  target_faces: 40000, texture_size: 1024, upscale: true, taubin: 0, flatten: 0, smooth_angle: 45, topology: 'triangles', normal_map: true,
 };
 let engine = 'hunyuan3d';
 let server = null;         // /api/state
@@ -219,11 +219,12 @@ const F = {
   upscale: check(params, 'upscale', 'Sharpen texture (Real-ESRGAN)', onParam, 'Enlarges the painted views or your own views with a neural network. Without it 2048 and 4096 textures look blurry'),
   delight: check(params, 'delight', 'Remove light and shadows (Delight)', onParam, 'Keeps highlights and shadows of the picture out of the texture. Turn it off if colors shift'),
   smooth_angle: slider(params, 'smooth_angle', 'Smooth angle, °', { min: 0, max: 180, hint: 'Edges sharper than this angle stay hard' }, onParam),
+  flatten: slider(params, 'flatten', 'Smooth out dents', { min: 0, max: 100, hint: 'Evens out waves on large surfaces and keeps the edges. High values also remove shallow relief, such as window frames' }, onParam),
   taubin: slider(params, 'taubin', 'Shape smoothing', { min: 0, max: 50, hint: 'Taubin passes. Removes ripples, but small detail too' }, onParam),
 };
 $('image-fields').append(...['background', 'threshold', 'shadow_lift', 'gamma'].map((k) => F[k].el));
 $('gen-fields').append(...['variant', 'steps', 'guidance', 'octree', 'resolution', 'seed'].map((k) => F[k].el));
-$('mesh-fields').append(...['target_faces', 'topology', 'smooth_angle', 'taubin', 'texture', 'texture_size', 'normal_map', 'upscale', 'delight'].map((k) => F[k].el));
+$('mesh-fields').append(...['target_faces', 'topology', 'smooth_angle', 'flatten', 'taubin', 'texture', 'texture_size', 'normal_map', 'upscale', 'delight'].map((k) => F[k].el));
 
 const presetValues = (key) => ({ ...server.presets[key].common, ...server.presets[key][engine] });
 function applyPreset(key) {

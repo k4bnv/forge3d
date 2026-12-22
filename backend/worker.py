@@ -85,6 +85,8 @@ class Runner:
             self.quads = int(data["quads"]) if "quads" in data else 0
             if (source / "detail.npz").exists():
                 self.detail = postprocess.Detail.load(source / "detail.npz")
+        if job["action"] == "paint":
+            self.flatten(p, ctx)        # for the normal map
         if job["action"] == "paint" and views:
             mesh = self.project(v, f, views, p, ctx, out)
         elif job["action"] == "paint":
@@ -114,7 +116,7 @@ class Runner:
         material = mesh.visual.material
         if p["normal_map"] and self.detail and material.baseColorTexture is not None and material.normalTexture is None:
             ctx.progress(0.1, "baking the normal map")
-            material.normalTexture = postprocess.bake_normals(mesh, self.detail, int(p["texture_size"]))
+            material.normalTexture = postprocess.bake_normals(mesh, self.shown, int(p["texture_size"]))
             ctx.check()
         ctx.progress(0.5)
         files = meshops.export(mesh, out, quads=self.quads)
@@ -130,15 +132,25 @@ class Runner:
         ctx.log(f"Done in {meta['seconds']:.0f} s: {meta['faces']:,} faces", "ok")
         return meta
 
+    def flatten(self, p: dict, ctx) -> None:
+        """self.shown is the surface the model follows, self.detail the untouched one that is saved."""
+        self.shown = self.detail
+        if p.get("flatten") and self.detail:
+            ctx.progress(0.1, "smoothing out dents")
+            self.shown = self.detail.flattened(p["flatten"] / 100, ctx.check)
+
     def simplify(self, v, f, p: dict, ctx):
         """Bring the mesh to the chosen size and topology."""
         from . import meshops, postprocess
         target, smooth = int(p["target_faces"]), int(p["taubin"])
+        self.flatten(p, ctx)
+        if self.shown is not self.detail:
+            v, f = self.shown.vertices, self.shown.faces
         if p["topology"] == "triangles":
             self.quads = 0
             return meshops.process_geometry(v, f, target, smooth, ctx.log)
         ctx.progress(0.2, "building quads")
-        v, f, self.quads = postprocess.quads(self.detail, target, ctx.log)
+        v, f, self.quads = postprocess.quads(self.shown, target, ctx.log)
         ctx.check()
         return meshops.taubin(v, f, smooth)
 
@@ -202,7 +214,7 @@ class Runner:
             v, f = self.simplify(src_v, src_f, p, ctx)
             if not p["texture"]:
                 return meshops.plain(v, f), v, f
-            if len(src_f) <= target and smooth == 0 and triangles:
+            if len(src_f) <= target and smooth == 0 and not p.get("flatten") and triangles:
                 return raw.mesh, v, f       # keeps SPAR3D's own UVs and normal map
             ctx.progress(0.4, "transferring color")
             points, colors = meshops.sample_surface(raw.mesh, 1_500_000)

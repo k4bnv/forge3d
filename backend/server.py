@@ -439,6 +439,7 @@ class Params(BaseModel):
     texture_size: Literal[1024, 2048, 4096] = 1024
     upscale: bool = True
     taubin: int = Field(0, ge=0, le=50)
+    flatten: int = Field(0, ge=0, le=100)
     smooth_angle: float = Field(45, ge=0, le=180)
     topology: Literal["triangles", "quads"] = "triangles"
     normal_map: bool = True
@@ -630,8 +631,10 @@ def repaint(req: Repaint) -> dict:
     image = prepare_image(req.prepare)[0] if req.prepare else Image.open(src / "input.png").convert("RGBA")
     own = any(src.glob("view-*.png"))
     uid, out = new_output(image, src)
-    engine = json.loads((src / "meta.json").read_text(encoding="utf-8"))["engine"]
-    jobs.submit({"id": uid, "action": "paint", "engine": engine, "params": req.params.model_dump(),
+    old = json.loads((src / "meta.json").read_text(encoding="utf-8"))
+    # the shape stays, so its normal map needs the same smoothing
+    params = {**req.params.model_dump(), "flatten": old["params"].get("flatten", 0)}
+    jobs.submit({"id": uid, "action": "paint", "engine": old["engine"], "params": params,
                  "source": str(src), "image": str(out / "input.png"), "out": str(out)},
                 (views_components if own else paint_components)(req.params.model_dump()))
     return {"id": uid}

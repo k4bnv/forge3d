@@ -317,6 +317,21 @@ class Server(unittest.TestCase):
         body = (b'--X\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n\r\n' + data + b"\r\n--X--\r\n")
         return self.call("/api/upload", raw=body, headers={"Content-Type": "multipart/form-data; boundary=X"})
 
+    def test_dents_go_and_edges_stay(self):
+        import trimesh
+        from backend.dents import flatten
+        box = trimesh.creation.box((1.6, 1.0, 1.2))
+        for _ in range(6):
+            box = box.subdivide()
+        v, f = np.array(box.vertices), np.array(box.faces)
+        top = v[:, 1] > 0.499
+        v[top, 1] += 0.004 * np.sin(v[top, 0] * 40) * np.sin(v[top, 2] * 40)
+        out, _ = flatten(v, f, 0.5)
+        inner = top & (abs(v[:, 0]) < 0.7) & (abs(v[:, 2]) < 0.5)
+        self.assertLess(out[inner, 1].std(), v[inner, 1].std() / 3)
+        self.assertLess(np.abs(np.ptp(out, axis=0) - (1.6, 1.0, 1.2)).max(), 0.015)
+        self.assertTrue(np.array_equal(flatten(v, f, 0)[0], v))
+
     def test_weights_from_another_component_count(self):
         from unittest import mock
         from backend import server
