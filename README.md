@@ -2,11 +2,14 @@
 
 Turn one image into a textured 3D model (`.glb`, `.obj`) on your own PC. A local web app for Windows 10/11 and NVIDIA cards, built to work with 8 GB of VRAM.
 
+![Forge3D with a generated spaceship](docs/screenshot.png)
+
 - **Three models in one interface:** Hunyuan3D-2 (shape and texture as separate steps), TRELLIS, SPAR3D
 - **No compiler needed:** no Visual Studio, no CUDA Toolkit. The rasterizers and sparse convolutions that normally need building are replaced with Numba and PyTorch code
 - **Image preparation:** background removal, black background keying, shadow lift, gamma
 - **Mesh tools:** polygon limit, smoothing, UV unwrap, texture baking
 - **3D viewer:** shaded, clay, matcap, wireframe, normals
+- **History:** reopen, repaint or delete earlier results
 
 ## Install
 
@@ -42,6 +45,8 @@ What has been tested, all on one RTX 4060 8 GB:
 RTX 50 cards get PyTorch 2.7 with CUDA 12.8, all others PyTorch 2.6 with CUDA 12.6. To choose yourself, run `set FORGE3D_CUDA=cu128` (or `cu126`) before `install.bat`. AMD and Intel cards are not supported.
 
 Times on the RTX 4060: Hunyuan3D-2 Balanced about 60 s, Maximum detail about 125 s, TRELLIS about 65 s.
+
+Models leave RAM after each run. Turn on **Keep models in RAM** in the top bar if you generate often: the next run starts faster, but 10 to 20 GB of RAM stays busy.
 
 ## Model weights and licenses
 

@@ -15,6 +15,7 @@
   <select id="gpu-select" class="pick" aria-label="Graphics card" hidden></select>
   <label class="pick-label">GPU memory <select id="profile" class="pick"></select></label>
   <span id="profile-note" class="dim"></span>
+  <label class="check" title="The next run starts faster, but the models keep 10 to 20 GB of RAM busy. Off: everything is freed after each run"><input id="keep" type="checkbox">Keep models in RAM</label>
   <span id="link" class="link" role="status" hidden>No connection to the server</span>
   <button id="open-models" class="btn">Model weights</button>
 </header>
@@ -94,7 +95,7 @@
     </div>
   </section>
 
-  <aside class="history" aria-label="History"><div id="history"></div></aside>
+  <aside class="history" aria-label="History"><button type="button" id="open-manage" class="btn small" disabled>Manage</button><div id="history"></div></aside>
 </main>
 
 <footer class="dock">
@@ -126,6 +127,26 @@
     <div class="row"><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="hf_…"><button class="btn">Apply</button></div>
     <p class="dim" id="token-note">Accept the license on the model page first. The token stays in memory only while the app is running.</p>
   </form>
+</dialog>
+
+<dialog id="manage" class="wide" aria-labelledby="manage-title">
+  <div class="row between"><h2 id="manage-title">History</h2><button type="button" id="close-manage" class="btn">Close</button></div>
+  <div class="row between">
+    <span id="manage-info" class="dim num"></span>
+    <div class="row">
+      <button type="button" id="open-folder" class="btn">Open folder</button>
+      <button type="button" id="select-all" class="btn">Select all</button>
+      <button type="button" id="delete-selected" class="btn danger" disabled>Delete</button>
+    </div>
+  </div>
+  <div id="manage-grid" class="manage-grid"></div>
+</dialog>
+
+<dialog id="confirm" class="narrow" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-text" class="dim"></p>
+  <p id="confirm-error" class="error" role="alert" hidden></p>
+  <div class="row end"><button type="button" id="confirm-no" class="btn">Cancel</button><button type="button" id="confirm-yes" class="btn danger">Delete</button></div>
 </dialog>
 
 <script type="module" src="/js/app.js"></script>

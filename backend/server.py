@@ -20,6 +20,7 @@ import time
 import uuid
 import webbrowser
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -213,6 +214,8 @@ class Jobs:
             self.proc.kill()
 
     def _finish(self, state: str, **extra) -> None:
+        if not settings.keep_loaded:
+            self.restart_worker()       # ending the process returns every byte of RAM and VRAM
         job, self.active = self.active, None
         if job:
             if state != "done":
@@ -259,10 +262,11 @@ class Jobs:
                 self._finish("error", message=msg["message"])
 
     def restart_worker(self) -> None:
-        """Used when idle: the next job starts on the newly selected GPU."""
+        """End the GPU process; the next job starts a fresh one on the selected GPU."""
         proc, self.proc = self.proc, None
         if proc and proc.is_alive():
             proc.kill()
+            proc.join(5)
 
     def shutdown(self) -> None:
         for key in list(downloads.procs):
@@ -276,7 +280,8 @@ jobs: Jobs | None = None
 
 def public(meta: dict) -> dict:
     base = f"/files/outputs/{meta['id']}"
-    return {**meta, "urls": {k: f"{base}/{n}" for k, n in meta["files"].items()},
+    size = sum(f.stat().st_size for f in (OUTPUTS / meta["id"]).glob("*") if f.is_file())
+    return {**meta, "bytes": size, "urls": {k: f"{base}/{n}" for k, n in meta["files"].items()},
             "thumb": f"{base}/input.png"}
 
 
@@ -293,6 +298,7 @@ class Settings:
             saved = {}
         self.gpu = saved.get("gpu") if saved.get("gpu") in range(len(self.gpus)) else 0
         self.choice = saved.get("profile") if saved.get("profile") in profiles.PROFILES else 0    # 0 = auto
+        self.keep_loaded = saved.get("keep_loaded") is True
 
     @property
     def auto(self) -> int:
@@ -307,11 +313,12 @@ class Settings:
         return {"keep": p["keep"], "cap_gb": p["cap"]}
 
     def save(self) -> None:
-        self.PATH.write_text(json.dumps({"gpu": self.gpu, "profile": self.choice}))
+        self.PATH.write_text(json.dumps({"gpu": self.gpu, "profile": self.choice,
+                                         "keep_loaded": self.keep_loaded}))
 
     def describe(self) -> dict:
         return {"gpus": self.gpus, "gpu": self.gpu, "choice": self.choice, "auto": self.auto,
-                "profile": self.profile,
+                "profile": self.profile, "keep_loaded": self.keep_loaded,
                 "profiles": [{"id": k, "title": p["title"], "note": p["note"]} for k, p in profiles.PROFILES.items()]}
 
 
@@ -442,6 +449,14 @@ class Hardware(BaseModel):
     profile: int = 0        # 0 = choose by the VRAM of the card
 
 
+class Memory(BaseModel):
+    keep_loaded: bool
+
+
+class Remove(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=5000)
+
+
 class Token(BaseModel):
     token: str = Field("", max_length=200)
 
@@ -501,6 +516,9 @@ def prepare_image(req: Prepare):
             cut, _ = imaging.cutout(source, mode, req.threshold)
         except ValueError as exc:
             raise HTTPException(422, str(exc))
+        finally:
+            if mode in imaging.NEURAL and not settings.keep_loaded:
+                imaging.release()       # BiRefNet alone holds about 8 GB
         cut.save(cached)
     return imaging.lift_shadows(cut, req.shadow_lift, req.gamma), mode
 
@@ -585,6 +603,17 @@ def set_hardware(req: Hardware) -> dict:
     return {"presets": profiles.presets(settings.profile), "hardware": settings.describe()}
 
 
+@app.post("/api/memory")
+def set_memory(req: Memory) -> dict:
+    """Keep models in RAM between runs (faster) or free everything after each run."""
+    settings.keep_loaded = req.keep_loaded
+    settings.save()
+    if not req.keep_loaded and not jobs.active:
+        jobs.restart_worker()
+        imaging.release()
+    return {"hardware": settings.describe()}
+
+
 @app.post("/api/token")
 def set_token(req: Token) -> dict:
     """Kept in memory only; it is gone when the app closes."""
@@ -596,11 +625,42 @@ def set_token(req: Token) -> dict:
 def gallery() -> list[dict]:
     items = []
     for meta in OUTPUTS.glob("*/meta.json"):
+        if not ID.match(meta.parent.name):
+            continue
         try:
             items.append(public(json.loads(meta.read_text(encoding="utf-8"))))
         except (OSError, ValueError, KeyError):
             continue
-    return sorted(items, key=lambda m: -m["created"])[:60]
+    return sorted(items, key=lambda m: -m["created"])
+
+
+@app.post("/api/gallery/delete")
+def gallery_delete(req: Remove) -> dict:
+    """Delete results from disk. Uploaded source pictures are not touched."""
+    active = jobs.active or {}
+    busy = {active.get("id"), Path(active["geometry"]).parent.name if active.get("geometry") else None}
+    deleted, failed = [], []
+    for uid in dict.fromkeys(map(check_id, req.ids)):
+        folder, trash = OUTPUTS / uid, OUTPUTS / f".trash-{uid}"
+        try:
+            if uid in busy:
+                raise OSError("in use")
+            if folder.exists():
+                folder.rename(trash)        # all or nothing: fails while a file is open
+                shutil.rmtree(trash, ignore_errors=True)
+            deleted.append(uid)
+        except OSError:
+            failed.append(uid)
+    if deleted:
+        hub.push({"type": "removed", "ids": deleted})
+        hub.log(f"Deleted from history: {len(deleted)}")
+    return {"deleted": deleted, "failed": failed}
+
+
+@app.post("/api/open-outputs")
+def open_outputs() -> dict:
+    os.startfile(OUTPUTS)
+    return {"ok": True}
 
 
 @app.get("/api/download/{uid}/{kind}")

@@ -70,7 +70,7 @@ toggle('toggle-spin', (on) => viewer?.setSpin(on));
 $('fit').onclick = () => viewer?.fit();
 addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); $('panel').requestSubmit(); return; }
-  if (e.ctrlKey || e.altKey || e.metaKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || $('models').open) return;
+  if (e.ctrlKey || e.altKey || e.metaKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || document.querySelector('dialog[open]')) return;
   if (e.code === 'KeyF') viewer?.fit();
   else if (MODES[+e.key - 1]) setMode(MODES[+e.key - 1][0]);
 });
@@ -222,6 +222,7 @@ function renderHardware() {
   const title = (id) => hw.profiles.find((p) => p.id === id).title;
   $('profile').replaceChildren(h('option', { value: 0 }, `Auto (${title(hw.auto)})`), ...hw.profiles.map((p) => h('option', { value: p.id }, p.title)));
   $('profile').value = hw.choice;
+  $('keep').checked = hw.keep_loaded;
   $('profile-note').textContent = hw.profiles.find((p) => p.id === hw.profile).note;
 }
 $('profile').onchange = $('gpu-select').onchange = async () => {
@@ -230,6 +231,12 @@ $('profile').onchange = $('gpu-select').onchange = async () => {
     Object.assign(server, await api('/api/hardware', { gpu: +$('gpu-select').value, profile: +$('profile').value }));
     if (preset) applyPreset(preset); else syncFields();
   } catch (e) { addLog({ level: 'error', text: e.message }); }
+  renderHardware();
+};
+
+$('keep').onchange = async (e) => {
+  try { Object.assign(server, await api('/api/memory', { keep_loaded: e.target.checked })); }
+  catch (err) { addLog({ level: 'error', text: err.message }); }
   renderHardware();
 };
 
@@ -379,8 +386,80 @@ function show(r) {
 }
 function renderHistory() {
   $('history').replaceChildren(...gallery.map((g) => h('button', {
-    type: 'button', 'aria-current': g.id === current?.id, title: new Date(g.created * 1000).toLocaleString('en-US'), onclick: () => show(g),
-  }, h('img', { src: g.thumb, alt: '', loading: 'lazy' }), h('span', {}, server.engines[g.engine].title))));
+    type: 'button', className: 'thumb', 'aria-current': g.id === current?.id, title: `${when(g)}. Delete key removes it`, onclick: () => show(g),
+    onkeydown: (e) => { if (e.key === 'Delete') askDelete([g.id]); },
+  }, h('img', { src: g.thumb, alt: '', loading: 'lazy' }), h('span', {}, server.engines[g.engine].title)))
+    .map((b, i) => h('div', { className: 'item' }, b, h('button', {
+      type: 'button', className: 'remove', title: 'Delete', 'aria-label': `Delete the model from ${when(gallery[i])}`, onclick: () => askDelete([gallery[i].id]),
+    }, '×'))));
+  $('open-manage').disabled = !gallery.length;
+  if ($('manage').open) renderManage();
+}
+
+// ------------------------------------------------------ history manager
+const when = (g) => new Date(g.created * 1000).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+const size = (list) => {
+  const mb = list.reduce((s, g) => s + g.bytes, 0) / 1024 ** 2;
+  return mb < 1024 ? `${mb.toFixed(0)} MB` : `${(mb / 1024).toFixed(1)} GB`;
+};
+const models = (n) => `${n} model${n === 1 ? '' : 's'}`;
+const picked = new Set();
+
+function syncManage() {
+  const chosen = gallery.filter((g) => picked.has(g.id));
+  $('manage-info').textContent = chosen.length ? `${chosen.length} of ${gallery.length} selected, ${size(chosen)}` : `${models(gallery.length)}, ${size(gallery)}`;
+  $('delete-selected').disabled = !chosen.length;
+  $('select-all').textContent = chosen.length && chosen.length === gallery.length ? 'Clear selection' : 'Select all';
+}
+function renderManage() {
+  for (const id of picked) if (!gallery.some((g) => g.id === id)) picked.delete(id);
+  $('manage-grid').replaceChildren(...gallery.map((g) => h('label', { className: 'card' },
+    h('input', { type: 'checkbox', checked: picked.has(g.id), onchange: (e) => { picked[e.target.checked ? 'add' : 'delete'](g.id); syncManage(); } }),
+    h('img', { src: g.thumb, alt: '', loading: 'lazy' }), h('b', {}, server.engines[g.engine].title),
+    h('span', { className: 'dim num' }, when(g)), h('span', { className: 'dim num' }, `${num(g.faces)} faces, ${size([g])}`))));
+  syncManage();
+}
+$('open-manage').onclick = () => { picked.clear(); renderManage(); $('manage').showModal(); };
+$('close-manage').onclick = () => $('manage').close();
+$('select-all').onclick = () => {
+  if (gallery.every((g) => picked.has(g.id))) picked.clear(); else gallery.forEach((g) => picked.add(g.id));
+  renderManage();
+};
+$('open-folder').onclick = () => api('/api/open-outputs').catch((e) => addLog({ level: 'error', text: e.message }));
+$('delete-selected').onclick = () => askDelete([...picked]);
+
+let doomed = [];
+function askDelete(ids) {
+  doomed = ids;
+  $('confirm-title').textContent = `Delete ${models(ids.length)}?`;
+  $('confirm-text').textContent = `This frees ${size(gallery.filter((g) => ids.includes(g.id)))} on disk. The files cannot be restored.`;
+  $('confirm-error').hidden = true;
+  $('confirm-yes').disabled = false;
+  $('confirm').showModal();
+}
+$('confirm-no').onclick = () => $('confirm').close();
+$('confirm-yes').onclick = async () => {
+  $('confirm-yes').disabled = true;
+  try {
+    const r = await api('/api/gallery/delete', { ids: doomed });
+    onRemoved(r.deleted);
+    if (!r.failed.length) { $('confirm').close(); return; }
+    doomed = r.failed;
+    $('confirm-error').textContent = `Could not delete ${models(r.failed.length)}: the files are in use. Try again in a moment.`;
+  } catch (e) { $('confirm-error').textContent = e.message; }
+  $('confirm-error').hidden = false;
+  $('confirm-yes').disabled = false;
+};
+// Runs for the reply and for the broadcast, so other open tabs stay in step.
+function onRemoved(ids) {
+  gallery = gallery.filter((g) => !ids.includes(g.id));
+  if (current && ids.includes(current.id)) {
+    current = null;
+    if (gallery.length && !job) { show(gallery[0]); return; }
+    $('result').hidden = true;
+    if (!job) { viewer?.clear(); $('empty').hidden = false; }
+  }
+  renderHistory();
 }
 
 // ------------------------------------------------------------ log, stats
@@ -444,6 +523,7 @@ async function connect() {
     else if (m.type === 'progress') showProgress(m);
     else if (m.type === 'download') onDownload(m);
     else if (m.type === 'job') onJob(m);
+    else if (m.type === 'removed') onRemoved(m.ids);
     else if (m.type === 'preview') loadModel(m.url).then(() => { $('draft').hidden = !job; $('result').hidden = !!job; });
   };
   ws.onopen = async () => { $('link').hidden = true; await refresh(); };
