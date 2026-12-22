@@ -17,13 +17,16 @@ from pathlib import Path
 import numpy as np
 
 POST, EXPORT = "Mesh post-processing", "Exporting"
+VIEWS = "Colors from the views"
 
 
 def stages_for(job: dict) -> list[str]:
     from .engines import hunyuan, spar3d, trellis, trellis2
     p = job["params"]
     paint = list(hunyuan.PAINT_STAGES)
-    if p.get("upscale"):
+    if any(Path(job["out"]).glob("view-*.png")):
+        paint = [VIEWS]
+    elif p.get("upscale"):
         paint.insert(3, hunyuan.SHARPEN)
     if job["action"] == "paint":
         return paint + [EXPORT]
@@ -67,6 +70,7 @@ class Runner:
         self.profile = job.get("profile", self.profile)
         p, out = job["params"], Path(job["out"])
         image = Image.open(job["image"]).convert("RGBA")
+        views = {f.stem[5:]: Image.open(f).convert("RGBA") for f in sorted(out.glob("view-*.png"))}
         t0 = time.time()
         self.detail, self.quads = None, 0
 
@@ -77,17 +81,25 @@ class Runner:
             self.quads = int(data["quads"]) if "quads" in data else 0
             if (source / "detail.npz").exists():
                 self.detail = postprocess.Detail.load(source / "detail.npz")
-        if job["action"] == "paint":
+        if job["action"] == "paint" and views:
+            mesh = self.project(v, f, views, p, ctx)
+        elif job["action"] == "paint":
             mesh = meshops.textured(*self.engine("hunyuan3d", ctx).paint(v, f, image, p))
         elif job["action"] == "rebuild":
             ctx.stage(POST)
-            mesh, v, f = self.rebuild(source, v, f, p, ctx)
+            mesh, v, f = self.rebuild(source, v, f, p, ctx, views)
         else:
             engine = self.engine(job["engine"], ctx)
-            raw = engine.shape(image, p)
+            if views:
+                from .views import SHAPE
+                raw = engine.shape(None, p, {k: views[k] for k in SHAPE if k in views})
+            else:
+                raw = engine.shape(image, p)
             ctx.stage(POST)
             mesh, v, f = self.finish(raw, p, ctx)
-            if job["engine"] == "hunyuan3d" and p["texture"]:
+            if views and p["texture"]:
+                mesh = self.project(v, f, views, p, ctx)
+            elif job["engine"] == "hunyuan3d" and p["texture"]:
                 (out / "preview.glb").write_bytes(
                     meshops.to_glb(meshops.smooth_normals(mesh, p["smooth_angle"])))
                 self.send({"type": "preview", "file": "preview.glb"})
@@ -106,7 +118,7 @@ class Runner:
         if self.detail:
             self.detail.save(out / "detail.npz")
         meta = {"id": job["id"], "engine": job["engine"], "action": job["action"], "params": p,
-                "faces": len(mesh.faces), "vertices": len(mesh.vertices), "files": files, "quads": self.quads,
+                "faces": len(mesh.faces), "vertices": len(mesh.vertices), "files": files, "quads": self.quads, "views": len(views),
                 "textured": getattr(mesh.visual.material, "baseColorTexture", None) is not None,
                 "seconds": round(time.time() - t0, 1), "created": time.time()}
         (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -126,7 +138,20 @@ class Runner:
         ctx.check()
         return meshops.taubin(v, f, smooth)
 
-    def rebuild(self, source: Path, v, f, p: dict, ctx):
+    def project(self, v, f, views: dict, p: dict, ctx, stage: bool = True):
+        """Unwrap and take the color straight from the pictures."""
+        from . import meshops
+        from .views import paint
+        if stage:
+            ctx.stage(VIEWS)
+        ctx.progress(0.1, "UV unwrap (xatlas)")
+        uv_v, uv_f, uv = meshops.unwrap(v, f)
+        ctx.check()
+        ctx.progress(0.5, "projecting the views")
+        image = paint(uv_v, uv_f, uv, {k: np.asarray(im) for k, im in views.items()}, int(p["texture_size"]), ctx.log, ctx.check)
+        return meshops.textured(uv_v, uv_f, uv, image)
+
+    def rebuild(self, source: Path, v, f, p: dict, ctx, views: dict):
         """New topology for a finished model. The color comes from its own texture."""
         import trimesh
         from . import meshops, postprocess
@@ -140,6 +165,8 @@ class Runner:
         old = next(iter(trimesh.load(source / "model.glb", process=False).geometry.values()))
         if old.visual.material.baseColorTexture is None:
             return meshops.plain(v, f), v, f
+        if views:
+            return self.project(v, f, views, p, ctx, stage=False), v, f
         return self.bake(v, f, *postprocess.texels(old), p, ctx), v, f
 
     def bake(self, v, f, points, colors, cell: float, p: dict, ctx):

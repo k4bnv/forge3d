@@ -6,6 +6,7 @@ Turn one image into a textured 3D model (`.glb`, `.obj`) on your own PC. A local
 
 - **Four models in one interface:** Hunyuan3D-2 (shape and texture as separate steps), TRELLIS, TRELLIS.2, SPAR3D
 - **No compiler needed:** no Visual Studio, no CUDA Toolkit. The rasterizers and sparse convolutions that normally need building are replaced with Numba and PyTorch code
+- **Several views of one object:** drop a sheet with front, side, back, top and bottom views; the shape and the colors come from all of them
 - **Image preparation:** background removal, black background keying, shadow lift, gamma
 - **Mesh tools:** polygon limit, triangles or quads, smoothing, UV unwrap, texture and normal map baking
 - **Rebuild mesh:** change the polygon count, topology or texture size of a finished model in under a minute, without generating it again
@@ -60,6 +61,7 @@ Models leave RAM and VRAM after each run. Turn on **Keep models in RAM** in the 
 |---|---|---|
 | Hunyuan3D-2 Turbo shape + texture | 4.6 + 11.2 GB | Tencent Hunyuan Community License. **Not valid in the EU, the UK and South Korea** |
 | Hunyuan3D-2 Full shape | 4.6 GB | same |
+| Hunyuan3D-2mv Turbo shape (several views) | 4.6 GB | same |
 | Real-ESRGAN x4 | 65 MB | BSD 3-Clause |
 | TRELLIS image-large + DINOv2 | 3.6 GB | MIT, Apache 2.0 |
 | TRELLIS.2 4B | 9.1 GB, plus 4.8 GB for 1024 and 1536 | MIT |
@@ -72,6 +74,16 @@ The code in this repository is under the [MIT license](LICENSE); the bundled Thr
 TRELLIS.2 runs the code of [TRELLIS.2-stableprojectorz](https://github.com/IgorAherne/TRELLIS.2-stableprojectorz) (MIT), a version of Microsoft's [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) with decoders rewritten for 8 GB cards. Its compiled extensions are replaced with PyTorch and Numba code: the outside of the voxel grid is rebuilt as one closed surface, so hidden inner parts are not exported. The transparency it predicts is not exported yet.
 
 Differences from the original models: TRELLIS color comes from the mesh decoder instead of rendered Gaussians, so it is slightly softer. Hunyuan3D-2 texture uses the turbo paint model. Delight keeps the colors of your picture and only evens out the lighting.
+
+## Several views
+
+Drop one picture that shows the object from several sides on a plain or transparent background. The app cuts it up and guesses the names of the views; check them under the picture and correct them if needed. **Left side** is the left side of the object itself: its front points to the left in the picture.
+
+- Needed: the front and at least one of left, back and right. The model was tested with four of them
+- The shape comes from Hunyuan3D-2mv, which knows only those four sides. Top and bottom views add color, not shape
+- The color is projected straight from your pictures, so the texture weights are not needed. Places that no view shows take the color of the nearest visible spot
+- Draw all views at the same scale, without perspective. Where the views contradict each other, details end up in the wrong place
+- **Repaint** and **Rebuild mesh** of such a model use the same pictures again
 
 ## Normal map and quads
 
@@ -108,6 +120,7 @@ backend/
   profiles.py          GPU memory profiles and presets
   config.py            models and pinned weight revisions
   imaging.py           background, shadow lift, gamma
+  views.py             sheets with several views, colors projected from them
   meshops.py           decimation, smoothing, UV, baking, export
   raster.py            Numba rasterizer
   postprocess.py       normal map baking, quads, data for Rebuild mesh

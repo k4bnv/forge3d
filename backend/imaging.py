@@ -71,11 +71,11 @@ def release() -> None:
     gc.collect()
 
 
-def load_image(path) -> Image.Image:
+def load_image(path, limit: int = MAX_SIDE) -> Image.Image:
     with Image.open(path) as f:         # closes the file even if the data is damaged
         img = ImageOps.exif_transpose(f).convert("RGBA")
-    if max(img.size) > MAX_SIDE:
-        img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
+    if max(img.size) > limit:
+        img.thumbnail((limit, limit), Image.LANCZOS)
     return img
 
 

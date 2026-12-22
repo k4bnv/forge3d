@@ -38,6 +38,12 @@ COMPONENTS: dict[str, dict] = {
         "files": ["hunyuan3d-dit-v2-0/config.yaml",
                   "hunyuan3d-dit-v2-0/model.fp16.safetensors"],
     },
+    "hy_shape_mv": {
+        "title": "Hunyuan3D-2mv Shape (several views)", "gb": 4.6, "repo": "tencent/Hunyuan3D-2mv",
+        "revision": "3a761b539b29fe4ff64714813aa9560fd66f5de0",
+        "files": ["hunyuan3d-dit-v2-mv-turbo/config.yaml",
+                  "hunyuan3d-dit-v2-mv-turbo/model.fp16.safetensors"],
+    },
     "hy_paint": {
         "title": "Hunyuan3D-2 Texture Paint (turbo + delight)", "gb": 11.2, "repo": "tencent/Hunyuan3D-2",
         "revision": "9cd649ba6913f7a852e3286bad86bfa9a2d83dcf",
@@ -130,6 +136,8 @@ def paint_components(params: dict) -> list[str]:
 
 def required_components(engine: str, params: dict) -> list[str]:
     if engine == "hunyuan3d":
+        if params.get("variant") == "mv":       # its colors come from the pictures
+            return ["hy_shape_mv"]
         need = ["hy_shape_full" if params.get("variant") == "full" else "hy_shape_turbo"]
         if params.get("texture", True):
             need += paint_components(params)

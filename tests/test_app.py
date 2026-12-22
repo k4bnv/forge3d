@@ -17,7 +17,7 @@ os.environ.setdefault("FORGE3D_WORKSPACE", tempfile.mkdtemp(prefix="forge3d-test
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from backend import imaging, profiles  # noqa: E402
+from backend import imaging, profiles, views  # noqa: E402
 from backend.config import ENGINES, ROOT, required_components  # noqa: E402
 
 
@@ -57,6 +57,57 @@ class Imaging(unittest.TestCase):
         before, after = np.asarray(img).astype(int), np.asarray(imaging.lift_shadows(img, 0.6)).astype(int)
         self.assertTrue((after[..., :3] >= before[..., :3] - 1).all())
         self.assertTrue((after[..., 3] == before[..., 3]).all())
+
+
+def sheet() -> Image.Image:
+    """Six views of a box 2 long, 1.2 wide, 0.8 high with a nose at the front; every side has its own color."""
+    img = Image.new("RGB", (1000, 700), (150, 150, 150))
+    def put(x, y, w, h, color, nose=None):
+        img.paste(color, (x, y, x + w, y + h))
+        if nose:
+            img.paste(color, nose)
+    put(60, 40, 120, 200, (250, 250, 0), (100, 20, 140, 40))        # top, the nose points up
+    put(360, 40, 120, 200, (250, 0, 250), (400, 20, 440, 40))       # bottom
+    put(660, 100, 120, 80, (250, 0, 0))                             # front
+    put(60, 400, 120, 80, (0, 250, 0))                              # back
+    put(360, 400, 200, 80, (0, 0, 250), (340, 430, 360, 460))       # left side
+    put(660, 400, 200, 80, (0, 250, 250), (860, 430, 880, 460))     # right side
+    return img
+
+
+class Views(unittest.TestCase):
+    def test_sheet_is_split_and_named(self):
+        found = views.split(sheet().convert("RGBA"))
+        self.assertEqual([v["name"] for v in found], ["top", "bottom", "front", "back", "left", "right"])
+        self.assertLessEqual(np.abs(np.array(found[2]["box"]) - (660, 100, 780, 180)).max(), 2)
+
+    def test_one_object_is_not_a_sheet(self):
+        self.assertEqual(views.split(ball_on(180).convert("RGBA")), [])
+        noise = np.random.default_rng(0).integers(0, 255, (200, 200, 3), np.uint8)
+        self.assertEqual(views.split(Image.fromarray(noise).convert("RGBA")), [])
+
+    def test_names(self):
+        self.assertIsNone(views.problem(["front", "left", "skip", "skip"]))
+        for bad in (["left", "back"], ["front", "front", "left"], ["front", "top"]):
+            self.assertTrue(views.problem(bad))
+
+    def test_every_side_gets_its_own_color(self):
+        import trimesh
+        from backend import meshops
+        img = sheet().convert("RGBA")
+        found = views.split(img)
+        pictures = {v["name"]: np.asarray(c) for v, c in zip(found, views.cut(img, [v["box"] for v in found]))}
+        body = trimesh.creation.box((1.2, 0.8, 2.0)).subdivide().subdivide()
+        nose = trimesh.creation.box((0.4, 0.3, 0.4), trimesh.transformations.translation_matrix((0, -0.05, 1.0)))
+        mesh = trimesh.util.concatenate([body, nose])
+        v, f, uv = meshops.unwrap(mesh.vertices, mesh.faces)
+        tex = views.paint(v, f, uv, pictures, 512)
+        points, colors = meshops.sample_surface(meshops.textured(v, f, uv, tex), 20000)
+        for side, at, color in (("top", points[:, 1] > 0.399, (1, 1, 0)), ("bottom", points[:, 1] < -0.399, (1, 0, 1)),
+                                ("back", points[:, 2] < -0.999, (0, 1, 0)), ("left", points[:, 0] > 0.599, (0, 0, 1)),
+                                ("right", points[:, 0] < -0.599, (0, 1, 1)), ("front", points[:, 2] > 1.199, (1, 0, 0))):
+            close = np.abs(colors[at] - np.array(color)).max(axis=1) < 0.25
+            self.assertGreater(close.mean(), 0.85, side)
 
 
 class Mesh(unittest.TestCase):
@@ -221,6 +272,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(required_components("hunyuan3d", {"texture": False}), ["hy_shape_turbo"])
         self.assertNotIn("trellis2_hd", required_components("trellis2", {"resolution": 512}))
         self.assertIn("trellis2_hd", required_components("trellis2", {"resolution": 1024}))
+        self.assertEqual(required_components("hunyuan3d", {"variant": "mv", "texture": True}), ["hy_shape_mv"])
         self.assertIn("esrgan", required_components("hunyuan3d", {"upscale": True}))
 
 
@@ -267,6 +319,14 @@ class Server(unittest.TestCase):
         code, up = self.upload(png(ball_on(0)))
         self.assertEqual((code, up["width"]), (200, 200))
         self.assertEqual(self.call("/api/prepare", {"image": up["id"]})[1]["used"], "black")
+
+    def test_upload_of_a_sheet(self):
+        up = self.upload(png(sheet()))[1]
+        self.assertEqual(len(up["views"]), 6)
+        body = {"engine": "hunyuan3d", "prepare": {"image": up["id"]}, "params": {}}
+        self.assertEqual(self.call("/api/generate", {**body, "views": ["skip"] * 6})[0], 422)
+        self.assertEqual(self.call("/api/generate", {**body, "views": ["front", "left"] + ["skip"] * 6})[0], 404)
+        self.assertEqual(self.call("/api/generate", {**body, "engine": "trellis", "views": ["front", "left"]})[0], 422)
 
     def test_damaged_pictures_are_refused(self):
         noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 300, 3), np.uint8))

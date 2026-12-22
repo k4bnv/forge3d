@@ -29,7 +29,7 @@ class HunyuanEngine(Engine):
     def _load_shape(self, variant: str):
         add_paths("hunyuan3d")
         from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
-        spec = COMPONENTS["hy_shape_full" if variant == "full" else "hy_shape_turbo"]
+        spec = COMPONENTS[f"hy_shape_{variant}"]
         config, weights = (repo_dir(spec["repo"]) / f for f in spec["files"])
         with fast_init(torch.float16):
             pipe = Hunyuan3DDiTFlowMatchingPipeline.from_single_file(
@@ -76,9 +76,10 @@ class HunyuanEngine(Engine):
 
     # ------------------------------------------------------------------ shape
     @torch.no_grad()
-    def shape(self, image, p: dict) -> RawMesh:
+    def shape(self, image, p: dict, views: dict | None = None) -> RawMesh:
+        """`views` maps front, left, back and right to pictures and selects the multi-view model."""
         ctx, mm = self.ctx, self.mm
-        variant = p.get("variant", "turbo")
+        variant = "mv" if views else p.get("variant", "turbo")
         name = f"Hunyuan3D-2 Shape {variant}"
         other = [k for k in self.parts if k.startswith("Hunyuan3D-2 Shape") and k != name]
         if other:
@@ -86,7 +87,12 @@ class HunyuanEngine(Engine):
 
         ctx.stage("Analyzing image")
         pipe = self.part(name, lambda: self._load_shape(variant), 6)
-        inputs = pipe.prepare_image(image)
+        if views:
+            # The stock code stretches every view to the frame on its own. That loses their common
+            # scale, and a long narrow object comes out as wide as it is long.
+            views = same_scale(views)
+            pipe.image_processor.recenter = lambda array, border_ratio: (array[..., :3], array[..., 3:])
+        inputs = pipe.prepare_image(views or image)
         picture = inputs.pop("image")
         embedded = getattr(pipe.model, "guidance_embed", False) is True
         with mm.on_gpu("DINOv2", pipe.conditioner):
@@ -306,6 +312,22 @@ def _feather(render, res: int, elev: float, azim: float) -> torch.Tensor:
     distance = cv2.distanceTransform((~step & seen).astype(np.uint8), cv2.DIST_L2, 5)
     t = np.clip(distance / (res * FEATHER), 0.02, 1)
     return torch.from_numpy((t * t * (3 - 2 * t)).astype(np.float32)).cuda()[..., None]
+
+
+def same_scale(views: dict, size: int = 512, margin: float = 0.15) -> dict:
+    """Center every view on a white square with one scale for all. Alpha stays as the mask."""
+    boxes = {k: im.getchannel("A").point(lambda a: 255 * (a > 127)).getbbox() for k, im in views.items()}
+    side = max(max(x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes.values()) / (1 - margin) / 2
+    out = {}
+    for k, im in views.items():
+        x0, y0, x1, y1 = boxes[k]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        im = im.crop((round(cx - side), round(cy - side), round(cx + side), round(cy + side)))
+        im = im.resize((size, size), Image.LANCZOS)
+        white = _on_white(im)
+        white.putalpha(im.getchannel("A"))
+        out[k] = white
+    return out
 
 
 def _on_white(ref):

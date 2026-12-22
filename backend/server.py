@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import imaging, profiles
+from . import imaging, profiles, views
 from .config import (COMPONENTS, ENGINES, FRONTEND, GB, OUTPUTS, ROOT, UPLOADS, WORK_DIR,
                      paint_components, repo_dir, required_components)
 
@@ -440,6 +440,8 @@ class Params(BaseModel):
 class Generate(BaseModel):
     engine: Literal["hunyuan3d", "trellis", "trellis2", "spar3d"]
     prepare: Prepare
+    # names for the views found on an uploaded sheet, in the same order
+    views: list[Literal["front", "left", "back", "right", "top", "bottom", "skip"]] | None = Field(None, max_length=8)
     params: Params
 
 
@@ -487,6 +489,7 @@ def state() -> dict:
                                  "full": required_components(e, {"variant": "full", "texture": False}),
                                  "detail": ["trellis2_hd"] if e == "trellis2" else [],
                                  "paint": ["hy_paint"] if e == "hunyuan3d" else [],
+                                 "views": ["hy_shape_mv"] if e == "hunyuan3d" else [],
                                  "upscale": ["esrgan"] if e == "hunyuan3d" else []} for e in ENGINES},
             "job": jobs.snapshot(), "log": hub.history, "stats": system_stats(),
             "token": bool(downloads.token)}
@@ -503,15 +506,27 @@ async def upload(file: UploadFile = File(...)) -> dict:
     raw = folder / "raw"
     raw.write_bytes(data)
     try:
-        img = await asyncio.to_thread(imaging.load_image, raw)
-        img.save(folder / "source.png")
+        img, found = await asyncio.to_thread(store_upload, raw, folder)
     except Exception:
         raw.unlink(missing_ok=True)
         shutil.rmtree(folder, ignore_errors=True)
         raise HTTPException(415, "Could not read this image. PNG, JPG, WEBP, BMP and TIFF work.")
     finally:
         raw.unlink(missing_ok=True)
-    return {"id": uid, "url": f"/files/uploads/{uid}/source.png", "width": img.width, "height": img.height}
+    return {"id": uid, "url": f"/files/uploads/{uid}/source.png", "width": img.width, "height": img.height,
+            "views": [{"name": v["name"], "url": f"/files/uploads/{uid}/view-{i}.png"} for i, v in enumerate(found)]}
+
+
+def store_upload(raw: Path, folder: Path):
+    """Save the picture; if it is a sheet with several views, save each of them as well."""
+    sheet = imaging.load_image(raw, 4096)
+    found = views.split(sheet)
+    for i, view in enumerate(views.cut(sheet, [v["box"] for v in found]) if found else []):
+        view.save(folder / f"view-{i}.png", compress_level=1)
+    if max(sheet.size) > imaging.MAX_SIDE:
+        sheet.thumbnail((imaging.MAX_SIDE, imaging.MAX_SIDE))
+    sheet.save(folder / "source.png")
+    return sheet, found
 
 
 def prepare_image(req: Prepare):
@@ -547,18 +562,43 @@ def prepare(req: Prepare) -> dict:
     return {"url": f"/files/uploads/{req.image}/prepared.png?t={time.time_ns()}", "used": mode}
 
 
-def new_output(image) -> tuple[str, object]:
+def new_output(image, source: Path | None = None) -> tuple[str, object]:
     uid = uuid.uuid4().hex[:12]
     out = OUTPUTS / uid
     out.mkdir(parents=True)
     image.save(out / "input.png")
+    for view in source.glob("view-*.png") if source else ():
+        shutil.copy(view, out)
     return uid, out
+
+
+def generate_from_views(req: Generate) -> dict:
+    from PIL import Image
+    folder = UPLOADS / check_id(req.prepare.image)
+    files = [folder / f"view-{i}.png" for i in range(len(req.views))]
+    if not files or not all(f.exists() for f in files):
+        raise HTTPException(404, "Views not found, please upload the sheet again")
+    if req.engine != "hunyuan3d":
+        raise HTTPException(422, "Only Hunyuan3D-2 works with several views")
+    if text := views.problem(req.views):
+        raise HTTPException(422, text)
+    uid, out = new_output(Image.open(files[req.views.index("front")]))
+    for name, file in zip(req.views, files):
+        if name != "skip":
+            shutil.copy(file, out / f"view-{name}.png")
+    params = req.params.model_dump()
+    params.update(variant="mv", steps=min(params["steps"], 20), upscale=False, delight=False)
+    jobs.submit({"id": uid, "action": "full", "engine": req.engine, "params": params,
+                 "image": str(out / "input.png"), "out": str(out)}, required_components(req.engine, params))
+    return {"id": uid}
 
 
 @app.post("/api/generate")
 def generate(req: Generate) -> dict:
     if jobs.active:
         raise HTTPException(409, "A generation is already running")
+    if req.views is not None:
+        return generate_from_views(req)
     image, _ = prepare_image(req.prepare)
     uid, out = new_output(image)
     params = req.params.model_dump()
@@ -573,7 +613,7 @@ def generate(req: Generate) -> dict:
 
 @app.post("/api/repaint")
 def repaint(req: Repaint) -> dict:
-    """Second half of Hunyuan3D-2 on its own: texture an existing result."""
+    """Texture an existing result: with the views it was made from, or with Hunyuan3D-2."""
     from PIL import Image
     src = OUTPUTS / check_id(req.source)
     if not (src / "geometry.npz").exists():
@@ -581,11 +621,12 @@ def repaint(req: Repaint) -> dict:
     if jobs.active:
         raise HTTPException(409, "A generation is already running")
     image = prepare_image(req.prepare)[0] if req.prepare else Image.open(src / "input.png").convert("RGBA")
-    uid, out = new_output(image)
+    own = any(src.glob("view-*.png"))
+    uid, out = new_output(image, src)
     engine = json.loads((src / "meta.json").read_text(encoding="utf-8"))["engine"]
     jobs.submit({"id": uid, "action": "paint", "engine": engine, "params": req.params.model_dump(),
                  "source": str(src), "image": str(out / "input.png"), "out": str(out)},
-                paint_components(req.params.model_dump()))
+                [] if own else paint_components(req.params.model_dump()))
     return {"id": uid}
 
 
@@ -598,7 +639,7 @@ def rebuild(req: Rebuild) -> dict:
         raise HTTPException(404, "This model has no saved geometry")
     if jobs.active:
         raise HTTPException(409, "A generation is already running")
-    uid, out = new_output(Image.open(src / "input.png"))
+    uid, out = new_output(Image.open(src / "input.png"), src)
     old = json.loads((src / "meta.json").read_text(encoding="utf-8"))
     # what the model was generated with stays, only the mesh settings are new
     params = {**req.params.model_dump(), **{k: old["params"][k] for k in KEPT if k in old["params"]}}
@@ -676,7 +717,7 @@ def gallery() -> list[dict]:
 def gallery_delete(req: Remove) -> dict:
     """Delete results from disk. Uploaded source pictures are not touched."""
     active = jobs.active or {}
-    busy = {active.get("id"), Path(active["geometry"]).parent.name if active.get("geometry") else None}
+    busy = {active.get("id"), Path(active["source"]).name if active.get("source") else None}
     deleted, failed = [], []
     for uid in dict.fromkeys(map(check_id, req.ids)):
         folder, trash = OUTPUTS / uid, OUTPUTS / f".trash-{uid}"
