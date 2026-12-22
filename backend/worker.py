@@ -34,7 +34,7 @@ def stages_for(job: dict) -> list[str]:
         return paint + [EXPORT]
     if job["action"] == "rebuild":
         return [POST, EXPORT]
-    if job["engine"] == "hunyuan3d":
+    if job["engine"] in ("hunyuan3d", "hunyuan3d_mv"):
         return hunyuan.SHAPE_STAGES + [POST] + (paint if p["texture"] else []) + [EXPORT]
     if job["engine"] == "trellis2":
         return trellis2.stages(p) + [POST, EXPORT]
@@ -52,6 +52,8 @@ class Runner:
         from .engines.spar3d import Spar3DEngine
         from .engines.trellis import TrellisEngine
         from .engines.trellis2 import Trellis2Engine
+        if key == "hunyuan3d_mv":       # one engine, other weights
+            key = "hunyuan3d"
         for other, eng in self.engines.items():
             if other != key and eng.parts:
                 ctx.log(f"Unloading from RAM: {', '.join(eng.parts)}")

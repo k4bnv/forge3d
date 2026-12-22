@@ -28,8 +28,9 @@ let engine = 'hunyuan3d';
 let server = null;         // /api/state
 let image = null;          // {id, url, width, height}
 let usedMode = null;
-let useViews = false;      // the picture is a sheet, build from its views
-const multi = () => useViews && !!image?.views.length;
+const MV = 'hunyuan3d_mv';  // the only model for sheets with several views, and only for them
+const multi = () => engine === MV;
+let single = 'hunyuan3d';  // the model to return to for an ordinary picture
 let job = null;            // {id, started, uploading}
 let current = null;        // shown result
 let gallery = [];
@@ -113,12 +114,14 @@ function showPreview() {
   $('compare').hidden = multi();
   $('preview').src = raw ? image.url : image.prepared;
   const how = { alpha: 'own transparency', black: 'black background', birefnet: 'BiRefNet', isnet: 'ISNet', none: 'background kept' }[usedMode];
-  $('preview-info').textContent = `${image.width} × ${image.height}${multi() ? `, ${image.views.length} views` : how ? `, ${how}` : ''}`;
+  $('preview-info').textContent = `${image.width} × ${image.height}${multi() && image.views.length ? `, ${image.views.length} views` : how ? `, ${how}` : ''}`;
 }
 
 // ---------------------------------------------- sheets with several views
 const VIEW_NAMES = [['front', 'Front'], ['left', 'Left side'], ['back', 'Back'], ['right', 'Right side'], ['top', 'Top'], ['bottom', 'Bottom'], ['skip', 'Not used']];
 function viewsProblem() {           // same rules as views.problem on the server
+  if (!image) return '';
+  if (!image.views.length) return 'Hunyuan3D-2mv needs a sheet with several views on a plain background. Choose another model for this picture';
   const used = image.views.map((v) => v.name).filter((n) => n !== 'skip');
   if (new Set(used).size < used.length) return 'Two views have the same name';
   if (!used.includes('front')) return 'Choose the front view';
@@ -126,9 +129,11 @@ function viewsProblem() {           // same rules as views.problem on the server
   return '';
 }
 function renderViews() {
-  $('views').hidden = !image?.views.length;
-  $('use-views').checked = useViews;
+  const count = image?.views.length ?? 0;
+  $('views').hidden = !image || !(count || multi());
   $('view-list').hidden = !multi();
+  $('views-hint').hidden = !count;
+  $('views-hint').textContent = multi() ? 'Check the names of the views' : `${count} views found. To use them, choose Hunyuan3D-2mv. This model takes the whole picture as one object`;
   $('view-list').replaceChildren(...(image?.views ?? []).map((v, i) => {
     const box = h('select', { ariaLabel: `Name of view ${i + 1}`, onchange: () => { v.name = box.value; syncFields(); } },
       ...VIEW_NAMES.map(([value, title]) => h('option', { value }, title)));
@@ -136,20 +141,23 @@ function renderViews() {
     return h('div', { className: 'tile', title: 'On the left side view the front of the object points to the left' }, h('img', { src: v.url, alt: '' }), box);
   }));
 }
-function setViews(on) {
-  useViews = on;
+function setEngine(key) {
+  if (key !== engine) {
+    const active = activePreset() ?? 'balanced';
+    engine = key;
+    applyPreset(active);
+  }
+  if (!multi()) single = engine;
   if (multi()) {
     clearTimeout(prepTimer);
     prepTicket++;                   // forget a cutout that is still running
     $('preview-busy').hidden = true;
     imageError();
-    if (engine !== 'hunyuan3d') { const active = activePreset() ?? 'balanced'; engine = 'hunyuan3d'; applyPreset(active); }
   } else if (!image?.prepared) schedulePrepare(0);
   renderViews();
   showPreview();
   syncFields();
 }
-$('use-views').onchange = (e) => setViews(e.target.checked);
 
 async function setFile(file) {
   if (!file) return;
@@ -161,7 +169,8 @@ async function setFile(file) {
     image = await api('/api/upload', body);
     usedMode = null;
     $('compare').setAttribute('aria-pressed', 'false');
-    setViews(image.views.length > 2);    // two objects are more often just two objects
+    // two objects are more often just two objects, so a pair does not switch the model
+    setEngine(image.views.length > 2 || (multi() && image.views.length) ? MV : single);
   } catch (e) {
     $('preview-busy').hidden = true;
     imageError(e.message);
@@ -225,14 +234,13 @@ function applyPreset(key) {
 function missing() {
   const r = server.requirements[engine];
   const extra = params.texture ? [...(params.delight ? r.delight : []), ...(params.upscale ? r.upscale : [])] : [];
-  if (multi()) return [...r.views, ...extra].filter((k) => !server.components[k].ready);
   const keys = [...(engine === 'hunyuan3d' && params.variant === 'full' ? r.full : r.shape), ...(params.resolution > 512 ? r.detail : []), ...(params.texture ? r.paint : []), ...extra];
   return keys.filter((k) => !server.components[k].ready);
 }
 
 function syncFields() {
   if (!server) return;
-  const hy = engine === 'hunyuan3d';
+  const hy = engine === 'hunyuan3d' || multi();
   F.steps.limits(1, hy && (params.variant === 'turbo' || multi()) ? 20 : hy ? 100 : 50);
   if (!hy) params.texture_size = Math.min(params.texture_size, 2048);     // their color comes from the mesh, 4K adds nothing
   F.texture_size.el.querySelector('option[value="4096"]').disabled = !hy;
@@ -250,7 +258,7 @@ function syncFields() {
     const v = presetValues(b.value);
     b.setAttribute('aria-pressed', Object.keys(v).every((k) => params[k] === v[k]));
   }
-  for (const r of $('engines').querySelectorAll('input')) { r.checked = r.value === engine; r.disabled = multi() && r.value !== 'hunyuan3d'; }
+  for (const r of $('engines').querySelectorAll('input')) r.checked = r.value === engine;
 
   const need = missing();
   const size = need.reduce((s, k) => s + server.components[k].gb, 0);
@@ -259,7 +267,7 @@ function syncFields() {
   const wrong = multi() ? viewsProblem() : '';
   $('views-note').textContent = wrong;
   $('views-note').hidden = !wrong;
-  $('go').disabled = !!job || !!wrong || !(multi() || image?.prepared);
+  $('go').disabled = !!job || !!wrong || !(multi() ? image : image?.prepared);
   $('go').textContent = job ? 'Working' : 'Create model';
   $('repaint').disabled = $('rebuild').disabled = $('profile').disabled = $('gpu-select').disabled = !!job;
 }
@@ -294,11 +302,7 @@ $('keep').onchange = async (e) => {
 
 function buildEngines() {
   $('engines').replaceChildren(...Object.entries(server.engines).map(([key, e]) => {
-    const radio = h('input', { type: 'radio', name: 'engine', value: key, onchange: () => {
-      const active = activePreset() ?? 'balanced';
-      engine = key;
-      applyPreset(active);
-    } });
+    const radio = h('input', { type: 'radio', name: 'engine', value: key, onchange: () => setEngine(key) });
     return h('label', { className: 'engine', title: `License: ${e.license}` }, radio, h('b', {}, e.title),
       h('span', { className: 'state', id: `state-${key}` }), h('p', {}, e.tagline));
   }));
@@ -589,6 +593,7 @@ async function refresh() {
   const first = !server;
   server = await api('/api/state', undefined, 'GET');
   if (!server.engines[engine]) engine = 'hunyuan3d';
+  if (!multi()) single = engine;
   if (first) buildEngines();
   renderHardware();
   if (image && !image.prepared) schedulePrepare(0);    // the server was restarted after an error

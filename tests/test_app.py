@@ -272,8 +272,8 @@ class Profiles(unittest.TestCase):
         self.assertEqual(required_components("hunyuan3d", {"texture": False}), ["hy_shape_turbo"])
         self.assertNotIn("trellis2_hd", required_components("trellis2", {"resolution": 512}))
         self.assertIn("trellis2_hd", required_components("trellis2", {"resolution": 1024}))
-        self.assertEqual(required_components("hunyuan3d", {"variant": "mv", "texture": False}), ["hy_shape_mv"])
-        self.assertEqual(required_components("hunyuan3d", {"variant": "mv", "delight": False, "upscale": True}), ["hy_shape_mv", "esrgan"])
+        self.assertEqual(required_components("hunyuan3d_mv", {"texture": False}), ["hy_shape_mv"])
+        self.assertEqual(required_components("hunyuan3d_mv", {"delight": False, "upscale": True}), ["hy_shape_mv", "esrgan"])
         self.assertEqual(required_components("hunyuan3d", {"delight": True}), ["hy_shape_turbo", "hy_paint", "hy_delight"])
         self.assertIn("esrgan", required_components("hunyuan3d", {"upscale": True}))
 
@@ -339,10 +339,14 @@ class Server(unittest.TestCase):
     def test_upload_of_a_sheet(self):
         up = self.upload(png(sheet()))[1]
         self.assertEqual(len(up["views"]), 6)
-        body = {"engine": "hunyuan3d", "prepare": {"image": up["id"]}, "params": {}}
+        up_names = [v["name"] for v in up["views"]]
+        body = {"engine": "hunyuan3d_mv", "prepare": {"image": up["id"]}, "params": {}}
         self.assertEqual(self.call("/api/generate", {**body, "views": ["skip"] * 6})[0], 422)
         self.assertEqual(self.call("/api/generate", {**body, "views": ["front", "left"] + ["skip"] * 6})[0], 404)
-        self.assertEqual(self.call("/api/generate", {**body, "engine": "trellis", "views": ["front", "left"]})[0], 422)
+        # the mode belongs to one model
+        self.assertEqual(self.call("/api/generate", body)[0], 422)
+        for engine in set(ENGINES) - {"hunyuan3d_mv"}:
+            self.assertEqual(self.call("/api/generate", {**body, "engine": engine, "views": up_names})[0], 422)
 
     def test_damaged_pictures_are_refused(self):
         noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 300, 3), np.uint8))

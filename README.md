@@ -4,7 +4,7 @@ Turn one image into a textured 3D model (`.glb`, `.obj`) on your own PC. A local
 
 ![Forge3D with a generated spaceship](docs/screenshot.png)
 
-- **Four models in one interface:** Hunyuan3D-2 (shape and texture as separate steps), TRELLIS, TRELLIS.2, SPAR3D
+- **Five models in one interface:** Hunyuan3D-2 (shape and texture as separate steps), Hunyuan3D-2mv (several views), TRELLIS, TRELLIS.2, SPAR3D
 - **No compiler needed:** no Visual Studio, no CUDA Toolkit. The rasterizers and sparse convolutions that normally need building are replaced with Numba and PyTorch code
 - **Several views of one object:** drop a sheet with front, side, back, top and bottom views; the shape and the colors come from all of them
 - **Image preparation:** background removal, black background keying, shadow lift, gamma
@@ -77,10 +77,11 @@ Differences from the original models: TRELLIS color comes from the mesh decoder 
 
 ## Several views
 
-Drop one picture that shows the object from several sides on a plain or transparent background. The app cuts it up and guesses the names of the views; check them under the picture and correct them if needed. **Left side** is the left side of the object itself: its front points to the left in the picture.
+Drop one picture that shows the object from several sides on a plain or transparent background. The app switches to **Hunyuan3D-2mv**, the only model that works with several views, cuts the sheet up and guesses the names of the views; check them under the picture and correct them if needed. **Left side** is the left side of the object itself: its front points to the left in the picture.
 
 - Needed: the front and at least one of left, back and right. The model was tested with four of them
-- The shape comes from Hunyuan3D-2mv, which knows only those four sides. Top and bottom views add color, not shape
+- Any other model takes the whole sheet as one object, and Hunyuan3D-2mv does not work with an ordinary picture
+- The shape model knows only those four sides. Top and bottom views add color, not shape
 - The color is projected straight from your pictures, so the texture paint weights are not needed. Places that no view shows take the color of the nearest visible spot
 - **Sharpen texture** enlarges the views with Real-ESRGAN: twice for a 2048 texture, four times for 4096. This is the setting that helps most
 - **Remove light and shadows** evens out broad shading in the views. Small highlights painted on glass or metal stay

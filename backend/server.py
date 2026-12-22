@@ -445,9 +445,9 @@ class Params(BaseModel):
 
 
 class Generate(BaseModel):
-    engine: Literal["hunyuan3d", "trellis", "trellis2", "spar3d"]
+    engine: Literal["hunyuan3d", "hunyuan3d_mv", "trellis", "trellis2", "spar3d"]
     prepare: Prepare
-    # names for the views found on an uploaded sheet, in the same order
+    # hunyuan3d_mv only: names for the views found on an uploaded sheet, in the same order
     views: list[Literal["front", "left", "back", "right", "top", "bottom", "skip"]] | None = Field(None, max_length=8)
     params: Params
 
@@ -496,9 +496,8 @@ def state() -> dict:
                                  "full": required_components(e, {"variant": "full", "texture": False}),
                                  "detail": ["trellis2_hd"] if e == "trellis2" else [],
                                  "paint": ["hy_paint"] if e == "hunyuan3d" else [],
-                                 "views": ["hy_shape_mv"] if e == "hunyuan3d" else [],
-                                 "delight": ["hy_delight"] if e == "hunyuan3d" else [],
-                                 "upscale": ["esrgan"] if e == "hunyuan3d" else []} for e in ENGINES},
+                                 "delight": ["hy_delight"] if e.startswith("hunyuan3d") else [],
+                                 "upscale": ["esrgan"] if e.startswith("hunyuan3d") else []} for e in ENGINES},
             "job": jobs.snapshot(), "log": hub.history, "stats": system_stats(),
             "token": bool(downloads.token)}
 
@@ -586,8 +585,6 @@ def generate_from_views(req: Generate) -> dict:
     files = [folder / f"view-{i}.png" for i in range(len(req.views))]
     if not files or not all(f.exists() for f in files):
         raise HTTPException(404, "Views not found, please upload the sheet again")
-    if req.engine != "hunyuan3d":
-        raise HTTPException(422, "Only Hunyuan3D-2 works with several views")
     if text := views.problem(req.views):
         raise HTTPException(422, text)
     uid, out = new_output(Image.open(files[req.views.index("front")]))
@@ -605,6 +602,8 @@ def generate_from_views(req: Generate) -> dict:
 def generate(req: Generate) -> dict:
     if jobs.active:
         raise HTTPException(409, "A generation is already running")
+    if (req.engine == "hunyuan3d_mv") != (req.views is not None):
+        raise HTTPException(422, "Several views work only with Hunyuan3D-2mv, and it works only with them")
     if req.views is not None:
         return generate_from_views(req)
     image, _ = prepare_image(req.prepare)

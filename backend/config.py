@@ -115,6 +115,11 @@ ENGINES: dict[str, dict] = {
         "variants": {"turbo": "Turbo (5–10 steps)", "full": "Full (30–50 steps)"},
         "license": "Tencent Hunyuan Community License: not valid in the EU, the UK and South Korea",
     },
+    "hunyuan3d_mv": {
+        "title": "Hunyuan3D-2mv", "vendor": "Tencent",
+        "tagline": "For a sheet with 2 to 6 views of one object. Closest to the drawings.",
+        "variants": {}, "license": "Tencent Hunyuan Community License: not valid in the EU, the UK and South Korea",
+    },
     "trellis": {
         "title": "TRELLIS", "vendor": "Microsoft",
         "tagline": "Volumetric and organic forms, color comes with the geometry.",
@@ -143,9 +148,9 @@ def views_components(params: dict) -> list[str]:
 
 
 def required_components(engine: str, params: dict) -> list[str]:
+    if engine == "hunyuan3d_mv":        # its colors come from the pictures
+        return ["hy_shape_mv"] + (views_components(params) if params.get("texture", True) else [])
     if engine == "hunyuan3d":
-        if params.get("variant") == "mv":       # its colors come from the pictures
-            return ["hy_shape_mv"] + (views_components(params) if params.get("texture", True) else [])
         need = ["hy_shape_full" if params.get("variant") == "full" else "hy_shape_turbo"]
         if params.get("texture", True):
             need += paint_components(params)
