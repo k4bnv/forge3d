@@ -63,6 +63,25 @@ COMPONENTS: dict[str, dict] = {
         "files": ["pipeline.json", "ckpts/ss_dec_*", "ckpts/ss_flow_*",
                   "ckpts/slat_flow_*", "ckpts/slat_dec_mesh_*"],
     },
+    "trellis2": {
+        "title": "TRELLIS.2 4B", "gb": 9.0, "repo": "microsoft/TRELLIS.2-4B",
+        "revision": "af44b45f2e35a493886929c6d786e563ec68364d",
+        "files": ["pipeline.json", "ckpts/ss_flow_*", "ckpts/*_512_bf16.*", "ckpts/shape_dec_*", "ckpts/tex_dec_*"],
+    },
+    "trellis2_hd": {
+        "title": "TRELLIS.2 4B, 1024 and 1536", "gb": 4.8, "repo": "microsoft/TRELLIS.2-4B",
+        "revision": "af44b45f2e35a493886929c6d786e563ec68364d",
+        "files": ["ckpts/*_1024_bf16.*"],
+    },
+    "trellis2_ss": {
+        "title": "TRELLIS structure decoder (for TRELLIS.2)", "gb": 0.14, "repo": "microsoft/TRELLIS-image-large",
+        "revision": "25e0d31ffbebe4b5a97464dd851910efc3002d96", "files": ["ckpts/ss_dec_*"],
+    },
+    "dinov3": {
+        "title": "DINOv3 ViT-L/16 (for TRELLIS.2)", "gb": 1.1, "repo": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+        "revision": "ea8dc2863c51be0a264bab82070e3e8836b02d51",
+        "files": ["LICENSE.md", "config.json", "model.safetensors"], "gated": True,
+    },
     "dinov2_reg": {
         "title": "DINOv2 ViT-L/14 (registers)", "gb": 1.1, "repo": "facebook/dinov2-with-registers-large",
         "revision": "e4c89a4e05589de9b3e188688a303d0f3c04d0f3",
@@ -92,6 +111,11 @@ ENGINES: dict[str, dict] = {
         "tagline": "Volumetric and organic forms, color comes with the geometry.",
         "variants": {}, "license": "MIT (FlexiCubes: Apache 2.0)",
     },
+    "trellis2": {
+        "title": "TRELLIS.2", "vendor": "Microsoft",
+        "tagline": "High-resolution geometry, with metal and roughness maps. Slower.",
+        "variants": {}, "license": "MIT (image encoder: DINOv3 License, gated weights)",
+    },
     "spar3d": {
         "title": "SPAR3D", "vendor": "Stability AI",
         "tagline": "Fast draft to check the silhouette.",
@@ -112,6 +136,8 @@ def required_components(engine: str, params: dict) -> list[str]:
         return need
     if engine == "trellis":
         return ["trellis", "dinov2_reg"]
+    if engine == "trellis2":
+        return ["trellis2", "trellis2_ss", "dinov3"] + (["trellis2_hd"] if params.get("resolution", 1024) > 512 else [])
     if engine == "spar3d":
         return ["spar3d", "dinov2_large"]
     raise ValueError(f"unknown engine {engine}")

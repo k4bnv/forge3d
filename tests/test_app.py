@@ -69,12 +69,60 @@ class Mesh(unittest.TestCase):
         v, f, uv = meshops.unwrap(v, f)
         self.assertTrue(0 <= uv.min() and uv.max() <= 1)
         colors = np.tile([[1.0, 0.0, 0.0]], (len(ball.vertices), 1))
-        texture = meshops.bake_from_points(v, f, uv, np.asarray(ball.vertices), colors, 128)
+        texture, _ = meshops.bake_from_points(v, f, uv, np.asarray(ball.vertices), colors, 128)
         self.assertEqual(np.asarray(texture).reshape(-1, 3).min(axis=0).tolist(), [255, 0, 0])
         with tempfile.TemporaryDirectory() as folder:
             files = meshops.export(meshops.smooth_normals(meshops.textured(v, f, uv, texture), 45), Path(folder))
             loaded = trimesh.load(Path(folder) / files["glb"])
             self.assertEqual(sum(len(g.faces) for g in loaded.geometry.values()), len(f))
+
+
+    def test_metal_and_roughness_reach_the_file(self):
+        import trimesh
+        from backend import meshops
+        ball = trimesh.creation.icosphere(2)
+        v, f, uv = meshops.unwrap(ball.vertices, ball.faces)
+        points = np.tile([[0.2, 0.4, 0.6, 1.0, 0.5]], (len(ball.vertices), 1))
+        color, surface = meshops.bake_from_points(v, f, uv, np.asarray(ball.vertices), points, 64)
+        self.assertEqual(np.asarray(surface)[32, 32].tolist(), [0, 128, 255])
+        with tempfile.TemporaryDirectory() as folder:
+            files = meshops.export(meshops.textured(v, f, uv, color, surface=surface), Path(folder))
+            loaded = next(iter(trimesh.load(Path(folder) / files["glb"]).geometry.values()))
+            self.assertIsNotNone(loaded.visual.material.metallicRoughnessTexture)
+
+
+class Trellis2(unittest.TestCase):
+    """The PyTorch replacements for the compiled extensions."""
+
+    def test_neighbours(self):
+        import torch
+        from backend.engines.trellis2 import neighbour_map
+        cells = np.unique(np.random.default_rng(0).integers(0, 9, (200, 3)), axis=0)
+        rows = {tuple(c): i for i, c in enumerate(cells.tolist())}
+        coords = torch.from_numpy(np.c_[np.zeros(len(cells), int), cells]).int()
+        table = neighbour_map(coords, None, (3, 3, 3), (1, 1, 1))["neighbor_map"].numpy()
+        steps = [(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1)]
+        expected = [[rows.get(tuple(np.add(c, s).tolist()), -1) for s in steps] for c in cells]
+        self.assertEqual(table.tolist(), expected)
+
+    def test_outer_shell(self):
+        """Two nested shells with a hole become one: only the outer color survives and nothing sticks out."""
+        import trimesh
+        from backend import meshops, shell
+        ball = trimesh.creation.icosphere(6)
+        unit = np.asarray(ball.vertices)
+        outer = unit[unit[:, 2] < 0.9995]                   # a gap about 4 cells wide
+        points = np.concatenate([outer, unit * 0.95])
+        v, f, outside = shell.outer_shell(points, 2 / 100, 3000)
+        self.assertTrue(outside[:len(outer)].all())
+        self.assertFalse(outside[len(outer):].any())
+        v, f = meshops.process_geometry(v, f, 3000, 0)
+        radius = np.linalg.norm(v, axis=1)
+        self.assertGreater(radius.min(), 0.97)
+        self.assertLess(radius.max(), 1.03)
+        mesh = trimesh.Trimesh(v, f)
+        self.assertTrue(mesh.is_watertight)
+        self.assertGreater(mesh.volume, 0)                  # faces look outwards
 
 
 class Profiles(unittest.TestCase):
@@ -83,7 +131,7 @@ class Profiles(unittest.TestCase):
         for size in profiles.PROFILES:
             for preset in profiles.presets(size).values():
                 for engine in ENGINES:
-                    Params(**preset["common"], **preset[engine])
+                    Params(**{**preset["common"], **preset[engine]})
 
     def test_detection(self):
         gb = 1024 ** 3
@@ -92,6 +140,8 @@ class Profiles(unittest.TestCase):
 
     def test_components(self):
         self.assertEqual(required_components("hunyuan3d", {"texture": False}), ["hy_shape_turbo"])
+        self.assertNotIn("trellis2_hd", required_components("trellis2", {"resolution": 512}))
+        self.assertIn("trellis2_hd", required_components("trellis2", {"resolution": 1024}))
         self.assertIn("esrgan", required_components("hunyuan3d", {"upscale": True}))
 
 

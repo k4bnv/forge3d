@@ -24,6 +24,9 @@ SOURCES = [
     ("FlexiCubes", "MaxtirError/FlexiCubes", "815e075a2a400d06c48d94c347674344ed6ae5c5",
      ["flexicubes.py", "tables.py", "LICENSE.txt"], "trellis/trellis/representations/mesh/flexicubes",
      "flexicubes.py"),
+    # Microsoft's TRELLIS.2 with the decoders rewritten for 8 GB cards
+    ("TRELLIS.2", "IgorAherne/TRELLIS.2-stableprojectorz", "e7252619396546b93bf1a3e1f9f0406218e195a6",
+     ["trellis2/", "LICENSE"], "trellis2", "trellis2/models/__init__.py"),
     ("SPAR3D", "Stability-AI/stable-point-aware-3d", "fdc311b16809e6a8adc2f5a3407ebb3db1a95bd1",
      ["spar3d/", "load/", "LICENSE.md"], "spar3d", "spar3d/system.py"),
 ]

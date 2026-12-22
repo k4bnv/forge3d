@@ -20,7 +20,7 @@ POST, EXPORT = "Mesh post-processing", "Exporting"
 
 
 def stages_for(job: dict) -> list[str]:
-    from .engines import hunyuan, spar3d, trellis
+    from .engines import hunyuan, spar3d, trellis, trellis2
     p = job["params"]
     paint = list(hunyuan.PAINT_STAGES)
     if p.get("upscale"):
@@ -29,6 +29,8 @@ def stages_for(job: dict) -> list[str]:
         return paint + [EXPORT]
     if job["engine"] == "hunyuan3d":
         return hunyuan.SHAPE_STAGES + [POST] + (paint if p["texture"] else []) + [EXPORT]
+    if job["engine"] == "trellis2":
+        return trellis2.stages(p) + [POST, EXPORT]
     return (trellis if job["engine"] == "trellis" else spar3d).STAGES + [POST, EXPORT]
 
 
@@ -42,13 +44,14 @@ class Runner:
         from .engines.hunyuan import HunyuanEngine
         from .engines.spar3d import Spar3DEngine
         from .engines.trellis import TrellisEngine
+        from .engines.trellis2 import Trellis2Engine
         for other, eng in self.engines.items():
             if other != key and eng.parts:
                 ctx.log(f"Unloading from RAM: {', '.join(eng.parts)}")
                 eng.drop()
         if key not in self.engines:
             self.engines[key] = {"hunyuan3d": HunyuanEngine, "trellis": TrellisEngine,
-                                 "spar3d": Spar3DEngine}[key]()
+                                 "trellis2": Trellis2Engine, "spar3d": Spar3DEngine}[key]()
         self.engines[key].bind(ctx)
         self.engines[key].mm.configure(**self.profile)
         return self.engines[key]
@@ -98,6 +101,7 @@ class Runner:
         from . import meshops
         target, smooth = int(p["target_faces"]), int(p["taubin"])
         points = colors = None
+        cell = 0.0
         if raw.mesh is not None:
             meshops.normalize_size(raw.mesh)
             src_v, src_f = np.asarray(raw.mesh.vertices), np.asarray(raw.mesh.faces)
@@ -110,9 +114,15 @@ class Runner:
             points, colors = meshops.sample_surface(raw.mesh, 1_500_000)
         else:
             src = meshops.normalized(raw.vertices)
-            v, f = meshops.process_geometry(src, raw.faces, target, smooth, ctx.log)
+            faces, outside = raw.faces, slice(None)
+            shape = src
+            if raw.cell:
+                from .shell import outer_shell
+                cell = raw.cell * 2 / np.ptp(raw.vertices, axis=0).max()
+                shape, faces, outside = outer_shell(src, cell, target, ctx.log, ctx.check)
+            v, f = meshops.process_geometry(shape, faces, target, smooth, ctx.log)
             if raw.vertex_colors is not None and p["texture"]:
-                points, colors = src, raw.vertex_colors
+                points, colors = src[outside], raw.vertex_colors[outside]
         if points is None:
             return meshops.plain(v, f), v, f
         ctx.check()
@@ -120,8 +130,8 @@ class Runner:
         uv_v, uv_f, uv = meshops.unwrap(v, f)
         ctx.check()
         ctx.progress(0.8, "baking texture")
-        image = meshops.bake_from_points(uv_v, uv_f, uv, points, colors, int(p["texture_size"]))
-        return meshops.textured(uv_v, uv_f, uv, image), v, f
+        image, surface = meshops.bake_from_points(uv_v, uv_f, uv, points, colors, int(p["texture_size"]), cell)
+        return meshops.textured(uv_v, uv_f, uv, image, surface=surface), v, f
 
 
 def main(inbox, outbox, cancel) -> None:

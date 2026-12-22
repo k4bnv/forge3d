@@ -47,6 +47,12 @@ def sparse():
     return tuple(sp.SubMConv3d(4, 8, 3).cuda()(x).features.shape)
 
 
+def trellis2():
+    from backend.engines.trellis2 import _import_trellis2
+    models = _import_trellis2()[0]
+    return models.SparseUnetVaeDecoder.__name__
+
+
 def decimation():
     import numpy as np
     import trimesh
@@ -74,6 +80,6 @@ def packages():
 
 if __name__ == "__main__":
     for title, fn in [("CUDA", cuda), ("xformers", attention), ("sparse conv (TRELLIS)", sparse),
-                      ("pymeshlab", decimation), ("CPU rasterizer", rasterizer), ("packages", packages)]:
+                      ("TRELLIS.2 code", trellis2), ("pymeshlab", decimation), ("CPU rasterizer", rasterizer), ("packages", packages)]:
         check(title, fn)
     sys.exit(1 if failed else 0)

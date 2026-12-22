@@ -21,7 +21,7 @@ async function api(path, body, method = 'POST') {
 // ---------------------------------------------------------------- state
 const prep = { background: 'auto', threshold: 10, shadow_lift: 0.3, gamma: 1 };
 const params = {
-  variant: 'turbo', seed: 42, steps: 8, guidance: 5, octree: 320, texture: true, delight: true,
+  variant: 'turbo', seed: 42, steps: 8, guidance: 5, octree: 320, resolution: 1024, texture: true, delight: true,
   target_faces: 40000, texture_size: 1024, upscale: true, taubin: 0, smooth_angle: 45,
 };
 let engine = 'hunyuan3d';
@@ -163,6 +163,7 @@ const F = {
   steps: slider(params, 'steps', 'Steps', { min: 1, max: 100 }, onParam),
   guidance: slider(params, 'guidance', 'Guidance Scale', { min: 0, max: 20, step: 0.1, hint: 'How strictly to follow the image' }, onParam),
   octree: slider(params, 'octree', 'Octree Resolution', { min: 128, max: 512, step: 32, hint: 'Density of the volume grid. Higher: finer detail, slower' }, onParam),
+  resolution: select(params, 'resolution', 'Resolution', [[512, '512³'], [1024, '1024³'], [1536, '1536³']], onParam, 'Density of the voxel grid. Higher: finer detail, much slower'),
   seed: slider(params, 'seed', 'Seed', { min: 0, max: 2147483647, button: dice }, onParam),
   target_faces: slider(params, 'target_faces', 'Target Polycount', { min: 1000, max: 200000, step: 1000, hint: 'Triangle limit after decimation' }, onParam),
   texture: check(params, 'texture', 'Texture', onParam),
@@ -173,7 +174,7 @@ const F = {
   taubin: slider(params, 'taubin', 'Shape smoothing', { min: 0, max: 50, hint: 'Taubin passes. Removes ripples, but small detail too' }, onParam),
 };
 $('image-fields').append(...['background', 'threshold', 'shadow_lift', 'gamma'].map((k) => F[k].el));
-$('gen-fields').append(...['variant', 'steps', 'guidance', 'octree', 'seed'].map((k) => F[k].el));
+$('gen-fields').append(...['variant', 'steps', 'guidance', 'octree', 'resolution', 'seed'].map((k) => F[k].el));
 $('mesh-fields').append(...['target_faces', 'smooth_angle', 'taubin', 'texture', 'texture_size', 'upscale', 'delight'].map((k) => F[k].el));
 
 const presetValues = (key) => ({ ...server.presets[key].common, ...server.presets[key][engine] });
@@ -184,7 +185,7 @@ function applyPreset(key) {
 }
 function missing() {
   const r = server.requirements[engine];
-  const keys = [...(engine === 'hunyuan3d' && params.variant === 'full' ? r.full : r.shape), ...(params.texture ? r.paint : []), ...(params.texture && params.upscale ? r.upscale : [])];
+  const keys = [...(engine === 'hunyuan3d' && params.variant === 'full' ? r.full : r.shape), ...(params.resolution > 512 ? r.detail : []), ...(params.texture ? r.paint : []), ...(params.texture && params.upscale ? r.upscale : [])];
   return keys.filter((k) => !server.components[k].ready);
 }
 
@@ -197,6 +198,7 @@ function syncFields() {
   for (const f of Object.values(F)) f.sync();
   F.threshold.el.hidden = !(prep.background === 'black' || (prep.background === 'auto' && (!image || usedMode === 'black')));
   F.variant.el.hidden = F.octree.el.hidden = !hy;
+  F.resolution.el.hidden = engine !== 'trellis2';
   F.steps.el.hidden = engine === 'spar3d';
   F.texture_size.el.hidden = !params.texture;
   F.upscale.el.hidden = F.delight.el.hidden = !hy || !params.texture;
@@ -260,7 +262,7 @@ function buildEngines() {
 // --------------------------------------------------------------- weights
 function renderModels() {
   for (const [key, r] of Object.entries(server.requirements)) {
-    const need = [...r.shape, ...r.paint];
+    const need = [...r.shape, ...r.detail, ...r.paint];
     const ready = need.filter((k) => server.components[k].ready).length;
     $(`state-${key}`).textContent = ready === need.length ? 'on disk' : ready ? 'partly on disk' : 'not downloaded';
   }

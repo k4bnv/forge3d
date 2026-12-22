@@ -425,6 +425,7 @@ class Params(BaseModel):
     steps: int = Field(8, ge=1, le=100)
     guidance: float = Field(5.0, ge=0, le=20)
     octree: int = Field(320, ge=128, le=512)
+    resolution: Literal[512, 1024, 1536] = 1024
     texture: bool = True
     delight: bool = True
     target_faces: int = Field(40000, ge=500, le=500000)
@@ -435,7 +436,7 @@ class Params(BaseModel):
 
 
 class Generate(BaseModel):
-    engine: Literal["hunyuan3d", "trellis", "spar3d"]
+    engine: Literal["hunyuan3d", "trellis", "trellis2", "spar3d"]
     prepare: Prepare
     params: Params
 
@@ -472,8 +473,9 @@ def check_id(value: str) -> str:
 @app.get("/api/state")
 def state() -> dict:
     return {"engines": ENGINES, "presets": profiles.presets(settings.profile), "hardware": settings.describe(), "components": downloads.describe(),
-            "requirements": {e: {"shape": required_components(e, {"texture": False}),
+            "requirements": {e: {"shape": required_components(e, {"texture": False, "resolution": 512}),
                                  "full": required_components(e, {"variant": "full", "texture": False}),
+                                 "detail": ["trellis2_hd"] if e == "trellis2" else [],
                                  "paint": ["hy_paint"] if e == "hunyuan3d" else [],
                                  "upscale": ["esrgan"] if e == "hunyuan3d" else []} for e in ENGINES},
             "job": jobs.snapshot(), "log": hub.history, "stats": system_stats(),

@@ -104,10 +104,12 @@ export class Viewer {
 
   setMode(mode) {
     this.mode = mode;
+    const material = this.special[mode];
     this.model?.traverse((o) => {
       if (!o.isMesh) return;
       if (o.userData.overlay) { o.visible = mode === 'wireframe'; return; }
-      o.material = this.special[mode] ?? o.userData.original;
+      if (material) material.side = o.userData.original.side;      // open surfaces have no back
+      o.material = material ?? o.userData.original;
     });
     this.draw();
   }

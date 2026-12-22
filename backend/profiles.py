@@ -50,6 +50,9 @@ _TABLE = {
          "max": (_hy("full", 50, 512, guidance=5.5), 200000, 2048)},
 }
 _TITLES = {"draft": "Quick draft", "balanced": "Balanced", "max": "Maximum detail"}
+# steps, guidance, grid; the last one is limited by the profile
+_TRELLIS2 = {"draft": (12, 7.5, 512), "balanced": (12, 7.5, 1024), "max": (20, 7.5, 1536)}
+_TRELLIS2_LIMIT = {4: 512, 6: 1024, 8: 1024}
 _TRELLIS = {"draft": (12, 5.0), "balanced": (25, 5.0), "max": (40, 6.0)}
 
 
@@ -62,6 +65,9 @@ def presets(profile: int) -> dict[str, dict]:
             "common": {"target_faces": faces, "texture_size": size, "taubin": 0},
             "hunyuan3d": copy.copy(hunyuan),
             "trellis": {"steps": steps, "guidance": guidance, "texture": True},
+            "trellis2": {"steps": _TRELLIS2[key][0], "guidance": _TRELLIS2[key][1], "texture": True,
+                         "resolution": min(_TRELLIS2[key][2], _TRELLIS2_LIMIT.get(profile, 1536)),
+                         "texture_size": size if key == "draft" else 2048},
             "spar3d": {"guidance": 3.0, "texture": True},
         }
     return out

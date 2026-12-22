@@ -23,7 +23,8 @@ class RawMesh:
     """What an engine returns. `mesh` is set when the engine already made textures."""
     vertices: np.ndarray | None = None
     faces: np.ndarray | None = None
-    vertex_colors: np.ndarray | None = None     # float rgb 0..1 per vertex
+    vertex_colors: np.ndarray | None = None     # float 0..1 per vertex: rgb, or rgb + metallic + roughness
+    cell: float | None = None                   # voxel size, if these are surface points without faces
     mesh: object | None = None
 
 
@@ -140,6 +141,20 @@ def fast_init(dtype=None):
         torch.set_default_dtype(old)
         for n, fn in saved.items():
             setattr(torch.nn.init, n, fn)
+
+
+@contextmanager
+def empty_linear():
+    """Create Linear layers without memory: load_state_dict(assign=True) brings the tensors.
+
+    A 1.3B network would otherwise take 5 GB in fp32 before its 2.4 GB checkpoint is read.
+    """
+    original = torch.nn.Linear.__init__
+    torch.nn.Linear.__init__ = lambda self, *a, **k: original(self, *a, **{**k, "device": "meta"})
+    try:
+        yield
+    finally:
+        torch.nn.Linear.__init__ = original
 
 
 def track_scheduler(scheduler, ctx: Context, total: int):

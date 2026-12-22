@@ -77,21 +77,29 @@ def unwrap(v, f):
     return np.asarray(v)[remap], faces.astype(np.int64), uv.astype(np.float32)
 
 
-def bake_from_points(v, f, uv, points, colors, size: int, k: int = 4) -> Image.Image:
-    """Bake a texture by looking up the nearest coloured source points for every texel."""
+def bake_from_points(v, f, uv, points, colors, size: int, cell: float = 0.0):
+    """Bake a texture by looking up the nearest coloured source points for every texel.
+
+    `cell` is the voxel size of the points, if they come from a grid: it evens out the voxel pattern.
+    Returns the color image and, if the points carry metallic and roughness, a glTF surface image.
+    """
     findex, bary = rasterize_uv(uv, f, size, flip_v=True)
     mask = findex > 0
     tri = f[findex[mask] - 1]
     pos = np.einsum("ij,ijk->ik", bary[mask], v[tri])
-    dist, idx = cKDTree(points).query(pos, k=min(k, len(points)), workers=-1)
+    dist, idx = cKDTree(points).query(pos, k=min(8 if cell else 4, len(points)), workers=-1)
     if dist.ndim == 1:
         dist, idx = dist[:, None], idx[:, None]
-    w = 1.0 / np.maximum(dist, 1e-9) ** 2
+    w = 1.0 / (np.maximum(dist, 1e-9) ** 2 + cell ** 2)
     w /= w.sum(axis=1, keepdims=True)
     col = np.einsum("ij,ijk->ik", w, colors[idx].astype(np.float64))
-    tex = np.zeros((size, size, 3), np.float32)
+    tex = np.zeros((size, size, colors.shape[1]), np.float32)
     tex[mask] = col
-    return Image.fromarray((np.clip(dilate(tex, mask), 0, 1) * 255).round().astype(np.uint8))
+    tex = (np.clip(dilate(tex, mask), 0, 1) * 255).round().astype(np.uint8)
+    surface = None
+    if tex.shape[2] == 5:       # glTF: green = roughness, blue = metallic
+        surface = Image.fromarray(np.dstack([np.zeros_like(tex[..., 0]), tex[..., 4], tex[..., 3]]))
+    return Image.fromarray(tex[..., :3].copy()), surface
 
 
 def dilate(tex: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -165,9 +173,11 @@ def smooth_normals(mesh: trimesh.Trimesh, angle: float) -> trimesh.Trimesh:
                            vertex_normals=normals.reshape(-1, 3)[first], visual=visual, process=False)
 
 
-def textured(v, f, uv, image: Image.Image, roughness=0.75, metallic=0.0) -> trimesh.Trimesh:
+def textured(v, f, uv, image: Image.Image, roughness=0.75, metallic=0.0, surface=None) -> trimesh.Trimesh:
+    if surface is not None:
+        roughness = metallic = 1.0      # factors multiply the texture
     mat = trimesh.visual.material.PBRMaterial(
-        baseColorTexture=image, roughnessFactor=roughness, metallicFactor=metallic)
+        baseColorTexture=image, metallicRoughnessTexture=surface, roughnessFactor=roughness, metallicFactor=metallic)
     return trimesh.Trimesh(vertices=v, faces=f, process=False,
                            visual=trimesh.visual.TextureVisuals(uv=uv, material=mat))
 
