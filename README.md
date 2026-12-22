@@ -77,6 +77,14 @@ Differences from the original models: TRELLIS color comes from the mesh decoder 
 - **Colors look wrong:** turn off Delight and press Repaint.
 - **The shape misreads the picture:** try another Seed or the Full variant.
 
+## Tests
+
+Fast checks without weights and without a GPU:
+
+```powershell
+.venv\Scripts\python -m unittest -v
+```
+
 ## Layout
 
 ```
@@ -94,7 +102,7 @@ backend/
   shims/               replacements for extensions that need a compiler
 frontend/              plain HTML, CSS and JS with Three.js, no build step
 scripts/               model code download, environment check, short path link
-tests/                 run without the GUI, render a result to PNG
+tests/                 automatic checks, run without the GUI, render a result to PNG
 ```
 
 Run without the GUI:

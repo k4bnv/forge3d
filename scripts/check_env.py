@@ -13,10 +13,10 @@ failed = False
 def check(name, fn):
     global failed
     try:
-        print(f"  [ok]   {name}: {fn()}")
+        print(f"  [ok]   {name}: {fn()}", flush=True)
     except Exception as exc:
         failed = True
-        print(f"  [FAIL] {name}: {type(exc).__name__}: {exc}")
+        print(f"  [FAIL] {name}: {type(exc).__name__}: {exc}", flush=True)
 
 
 def cuda():

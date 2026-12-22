@@ -73,7 +73,7 @@ rem --- 6. Model source code (pinned commits) ----------------------------------
 echo [5/6] Hunyuan3D-2 / TRELLIS / SPAR3D source code
 "%VPY%" scripts\fetch_engines.py || goto :fail
 
-echo [6/6] Checking the installation
+echo [6/6] Checking the installation ^(the first time takes 1-3 minutes^)
 "%VPY%" scripts\check_env.py || goto :fail
 
 echo.

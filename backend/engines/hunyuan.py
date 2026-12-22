@@ -11,7 +11,7 @@ from PIL import Image
 from .. import imaging, meshops, upscale
 from ..config import COMPONENTS, repo_dir
 from ..memory import flush
-from .base import Context, Engine, RawMesh, add_paths, fast_init, track_scheduler
+from .base import Context, Engine, RawMesh, add_paths, fast_init, load_mapped, track_scheduler
 
 SHAPE_STAGES = ["Analyzing image", "Generating shape", "Decoding volume"]
 PAINT_STAGES = ["Removing baked light", "Normal maps", "Painting views", "Baking texture"]
@@ -21,6 +21,7 @@ AZIMUTHS = [0, 90, 180, 270, 0, 180]
 ELEVATIONS = [0, 0, 0, 0, 90, -90]
 WEIGHTS = [1, 0.1, 0.5, 0.1, 0.05, 0.05]
 BOUND = 1.01
+FEATHER = 0.03      # soft edge of a view, as a share of its width
 
 
 class HunyuanEngine(Engine):
@@ -61,8 +62,7 @@ class HunyuanEngine(Engine):
         cfg = json.loads((folder / "unet" / "config.json").read_text(encoding="utf-8"))
         with fast_init(torch.float16):
             unet = UNet2p5DConditionModel(UNet2DConditionModel(**cfg))
-        unet.load_state_dict(torch.load(folder / "unet" / "diffusion_pytorch_model.bin", map_location="cpu",
-                                        mmap=True, weights_only=True), strict=True)
+        unet.load_state_dict(load_mapped(folder / "unet" / "diffusion_pytorch_model.bin"), strict=True)
         unet = unet.to(torch.float16).eval().requires_grad_(False)
         vae = AutoencoderKL.from_pretrained(folder / "vae", torch_dtype=torch.float16,
                                             local_files_only=True, use_safetensors=False)
@@ -188,13 +188,15 @@ class HunyuanEngine(Engine):
         trust = torch.zeros(size, size, 1, device="cuda")
         for i, (view, e, a) in enumerate(zip(images, ELEVATIONS, AZIMUTHS)):
             pixels = torch.from_numpy(np.array(view.convert("RGB").resize((res, res), Image.LANCZOS)))
-            tex, cos, _ = render.back_project(pixels.cuda().float() / 255, e, a)
-            weight = WEIGHTS[i] * cos ** 4
+            pixels = torch.cat([pixels.cuda().float() / 255, _feather(render, res, e, a)], -1)
+            tex, cos, _ = render.back_project(pixels, e, a)
+            tex, soft = tex[..., :3], tex[..., 3:]
+            weight = WEIGHTS[i] * cos ** 4 * soft
             new = weight > 0
             if (new & (trust == 0)).sum() > 0.01 * new.sum():      # adds something not painted yet
                 merged += tex * weight
                 trust += weight
-            del pixels, tex, cos, weight, new
+            del pixels, tex, cos, soft, weight, new
             self.ctx.step(i + 1, len(images) + 1, "view")
         merged = (merged / trust.clamp(min=1e-8)).cpu()
         mask = (trust > 1e-8).squeeze(-1).cpu().numpy().astype(np.uint8) * 255
@@ -282,6 +284,28 @@ class HunyuanEngine(Engine):
             hook.remove()
             del unet.forward
             captured.clear()
+
+
+def _feather(render, res: int, elev: float, azim: float) -> torch.Tensor:
+    """Weight that fades towards the silhouette and depth steps of a view.
+
+    Without it a view stops dead at its last visible pixel and the next one
+    starts there with other colors, which shows as ragged patches.
+    """
+    import cv2
+    from hy3dgen.texgen.differentiable_renderer.camera_utils import get_mv_matrix, transform_pos
+    camera = transform_pos(get_mv_matrix(elev=elev, azim=azim, camera_distance=render.camera_distance, center=None),
+                           render.vtx_pos, keepdim=True)
+    rast, _ = render.raster_rasterize(transform_pos(render.camera_proj_mat, camera), render.pos_idx,
+                                      resolution=(res, res))
+    depth, _ = render.raster_interpolate((camera[:, 2:3] / camera[:, 3:4])[None].contiguous(), rast, render.pos_idx)
+    seen = (rast[0, ..., -1] > 0).cpu().numpy()
+    depth = np.where(seen, depth[0, ..., 0].cpu().numpy(), -100.0).astype(np.float32)
+    box = np.ones((3, 3), np.uint8)
+    step = cv2.dilate(depth, box) - cv2.erode(depth, box) > 0.02     # the model is 1.15 units long
+    distance = cv2.distanceTransform((~step & seen).astype(np.uint8), cv2.DIST_L2, 5)
+    t = np.clip(distance / (res * FEATHER), 0.02, 1)
+    return torch.from_numpy((t * t * (3 - 2 * t)).astype(np.float32)).cuda()[..., None]
 
 
 def _on_white(ref):

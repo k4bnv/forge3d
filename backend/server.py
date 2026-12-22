@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -493,6 +494,8 @@ async def upload(file: UploadFile = File(...)) -> dict:
         img = await asyncio.to_thread(imaging.load_image, raw)
         img.save(folder / "source.png")
     except Exception:
+        raw.unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
         raise HTTPException(415, "Could not read this image. PNG, JPG, WEBP, BMP and TIFF work.")
     finally:
         raw.unlink(missing_ok=True)
@@ -703,6 +706,14 @@ def main() -> None:
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
     url = f"http://127.0.0.1:{args.port}"
+    with socket.socket() as probe:
+        busy = probe.connect_ex(("127.0.0.1", args.port)) == 0
+    if busy:
+        print(f"\n  Port {args.port} is already in use, most likely by Forge3D itself: {url}\n"
+              f"  To run a second copy:  run.bat --port {args.port + 1}\n")
+        if not args.no_browser:
+            webbrowser.open(url)
+        sys.exit(1)
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, args=(url,)).start()
     print(f"\n  Forge3D: {url}\n  Close this window to stop the app.\n")

@@ -104,6 +104,21 @@ def namespace(name: str, folder) -> None:
         sys.modules[name] = mod
 
 
+def load_mapped(path) -> dict:
+    """torch.load(mmap=True) without reserving memory for the whole file.
+
+    PyTorch maps the file copy-on-write, and Windows then charges its full size
+    (7.3 GB for the paint model) against the page file. A shared mapping is free;
+    the tensors are only read.
+    """
+    original = torch.UntypedStorage.from_file
+    torch.UntypedStorage.from_file = lambda name, shared, size: original(name, True, size)
+    try:
+        return torch.load(path, map_location="cpu", mmap=True, weights_only=True)
+    finally:
+        torch.UntypedStorage.from_file = original
+
+
 @contextmanager
 def fast_init(dtype=None):
     """Build modules without random initialisation (and in half precision if asked).
