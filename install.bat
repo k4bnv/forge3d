@@ -67,7 +67,7 @@ echo [3/6] PyTorch + xformers, %FORGE3D_CUDA% (about 2.6 GB)
 
 rem --- 5. Other dependencies: wheels only, never compile -----------------------
 echo [4/6] Python packages
-"%VPY%" -m pip install --prefer-binary --only-binary=numpy,scipy,numba,pymeshlab,xatlas,fast-simplification,onnxruntime,opencv-python-headless -r requirements.txt || goto :fail
+"%VPY%" -m pip install --prefer-binary --only-binary=numpy,scipy,numba,pymeshlab,xatlas,fast-simplification,PyNanoInstantMeshes,onnxruntime,opencv-python-headless -r requirements.txt || goto :fail
 
 rem --- 6. Model source code (pinned commits) -----------------------------------
 echo [5/6] Hunyuan3D-2 / TRELLIS / TRELLIS.2 / SPAR3D source code

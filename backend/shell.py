@@ -187,12 +187,11 @@ def visible(v, f, spacing: float):
     return seen
 
 
-def outer_shell(points: np.ndarray, cell: float, target_faces: int, log=lambda s: None, check=lambda: None):
+def outer_shell(points: np.ndarray, cell: float, log=lambda s: None, check=lambda: None):
     """Mesh the outside of a voxel cloud whose longest side is 2 units.
 
     Returns vertices, faces and a mask of the points that lie on the outside.
     """
-    import fast_simplification
     cell = max(cell, 2 / GRID)
     seal = 3 if cell < 3 / GRID else 2              # gaps up to twice this many cells are closed
     low = points.min(axis=0) - cell * (2 * seal + 4)
@@ -227,7 +226,4 @@ def outer_shell(points: np.ndarray, cell: float, target_faces: int, log=lambda s
     v[hit] = 0.8 * near[hit] / total[hit, None] + 0.2 * v[hit]
     check()
     log(f"Outer shell: {len(f):,} faces")
-    middle = max(300_000, 4 * target_faces)         # MeshLab is more exact, but slow on millions of faces
-    if len(f) > middle:
-        v, f = fast_simplification.simplify(v.astype(np.float32), f.astype(np.int32), target_count=middle, agg=3)
     return np.asarray(v, np.float64), np.asarray(f, np.int64), outside

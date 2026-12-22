@@ -22,7 +22,7 @@ async function api(path, body, method = 'POST') {
 const prep = { background: 'auto', threshold: 10, shadow_lift: 0.3, gamma: 1 };
 const params = {
   variant: 'turbo', seed: 42, steps: 8, guidance: 5, octree: 320, resolution: 1024, texture: true, delight: true,
-  target_faces: 40000, texture_size: 1024, upscale: true, taubin: 0, smooth_angle: 45,
+  target_faces: 40000, texture_size: 1024, upscale: true, taubin: 0, smooth_angle: 45, topology: 'triangles', normal_map: true,
 };
 let engine = 'hunyuan3d';
 let server = null;         // /api/state
@@ -166,7 +166,9 @@ const F = {
   resolution: select(params, 'resolution', 'Resolution', [[512, '512³'], [1024, '1024³'], [1536, '1536³']], onParam, 'Density of the voxel grid. Higher: finer detail, much slower'),
   seed: slider(params, 'seed', 'Seed', { min: 0, max: 2147483647, button: dice }, onParam),
   target_faces: slider(params, 'target_faces', 'Target Polycount', { min: 1000, max: 200000, step: 1000, hint: 'Triangle limit after decimation' }, onParam),
+  topology: select(params, 'topology', 'Topology', [['triangles', 'Triangles'], ['quads', 'Quads']], onParam, 'Quads are easier to edit and animate. They need more faces for the same detail: about 100,000 for hard surfaces. Only the .obj file keeps them'),
   texture: check(params, 'texture', 'Texture', onParam),
+  normal_map: check(params, 'normal_map', 'Normal map', onParam, 'Brings back the small detail that was lost with the polygons'),
   texture_size: select(params, 'texture_size', 'Texture Size', [[1024, '1024 × 1024'], [2048, '2048 × 2048'], [4096, '4096 × 4096']], onParam),
   upscale: check(params, 'upscale', 'Sharpen texture (Real-ESRGAN)', onParam, 'Enlarges the painted views four times with a neural network. Without it 2048 and 4096 textures look blurry'),
   delight: check(params, 'delight', 'Remove light and shadows (Delight)', onParam, 'Keeps highlights and shadows of the picture out of the texture. Turn it off if colors shift'),
@@ -175,7 +177,7 @@ const F = {
 };
 $('image-fields').append(...['background', 'threshold', 'shadow_lift', 'gamma'].map((k) => F[k].el));
 $('gen-fields').append(...['variant', 'steps', 'guidance', 'octree', 'resolution', 'seed'].map((k) => F[k].el));
-$('mesh-fields').append(...['target_faces', 'smooth_angle', 'taubin', 'texture', 'texture_size', 'upscale', 'delight'].map((k) => F[k].el));
+$('mesh-fields').append(...['target_faces', 'topology', 'smooth_angle', 'taubin', 'texture', 'texture_size', 'normal_map', 'upscale', 'delight'].map((k) => F[k].el));
 
 const presetValues = (key) => ({ ...server.presets[key].common, ...server.presets[key][engine] });
 function applyPreset(key) {
@@ -200,7 +202,7 @@ function syncFields() {
   F.variant.el.hidden = F.octree.el.hidden = !hy;
   F.resolution.el.hidden = engine !== 'trellis2';
   F.steps.el.hidden = engine === 'spar3d';
-  F.texture_size.el.hidden = !params.texture;
+  F.texture_size.el.hidden = F.normal_map.el.hidden = !params.texture;
   F.upscale.el.hidden = F.delight.el.hidden = !hy || !params.texture;
   for (const b of $('presets').children) {
     const v = presetValues(b.value);
@@ -214,7 +216,7 @@ function syncFields() {
   $('need').textContent = `Weights to download first: ${size < 0.1 ? `${Math.round(size * 1024)} MB` : `${size.toFixed(1)} GB`}`;
   $('go').disabled = !image?.prepared || !!job;
   $('go').textContent = job ? 'Working' : 'Create model';
-  $('repaint').disabled = $('profile').disabled = $('gpu-select').disabled = !!job;
+  $('repaint').disabled = $('rebuild').disabled = $('profile').disabled = $('gpu-select').disabled = !!job;
 }
 
 // Hardware: the presets follow the GPU memory profile.
@@ -346,6 +348,7 @@ $('repaint').onclick = () => {
   const same = image?.prepared && origin.get(current.id) === image.id;
   start('/api/repaint', { source: current.id, prepare: same ? { image: image.id, ...prep } : null, params: { ...params, texture: true } }, same ? image.id : null);
 };
+$('rebuild').onclick = () => start('/api/rebuild', { source: current.id, params }, origin.get(current.id));
 $('cancel').onclick = async () => {
   $('cancel').disabled = true;
   $('job-note').textContent = 'stopping';
@@ -380,7 +383,7 @@ function show(r) {
   current = r;
   $('draft').hidden = true;
   loadModel(r.urls.glb);
-  const facts = [['Model', server.engines[r.engine].title], ['Faces', num(r.faces)], ['Vertices', num(r.vertices)],
+  const facts = [['Model', server.engines[r.engine].title], r.quads ? ['Quads', num(r.quads)] : ['Faces', num(r.faces)], ['Vertices', num(r.vertices)],
     ['Texture', r.textured ? r.params.texture_size : 'none'], ['Seed', r.params.seed], ['Time', `${Math.round(r.seconds)} s`]];
   $('facts').replaceChildren(...facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, String(v)))));
   $('repaint').textContent = r.textured ? 'Repaint' : 'Add texture';

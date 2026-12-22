@@ -7,7 +7,8 @@ Turn one image into a textured 3D model (`.glb`, `.obj`) on your own PC. A local
 - **Four models in one interface:** Hunyuan3D-2 (shape and texture as separate steps), TRELLIS, TRELLIS.2, SPAR3D
 - **No compiler needed:** no Visual Studio, no CUDA Toolkit. The rasterizers and sparse convolutions that normally need building are replaced with Numba and PyTorch code
 - **Image preparation:** background removal, black background keying, shadow lift, gamma
-- **Mesh tools:** polygon limit, smoothing, UV unwrap, texture baking
+- **Mesh tools:** polygon limit, triangles or quads, smoothing, UV unwrap, texture and normal map baking
+- **Rebuild mesh:** change the polygon count, topology or texture size of a finished model in under a minute, without generating it again
 - **Sharp textures up to 4096:** Hunyuan3D-2 paints 512 px views; Real-ESRGAN enlarges them four times before baking
 - **3D viewer:** shaded, clay, matcap, wireframe, normals
 - **History:** reopen, repaint or delete earlier results
@@ -72,6 +73,14 @@ TRELLIS.2 runs the code of [TRELLIS.2-stableprojectorz](https://github.com/IgorA
 
 Differences from the original models: TRELLIS color comes from the mesh decoder instead of rendered Gaussians, so it is slightly softer. Hunyuan3D-2 texture uses the turbo paint model. Delight keeps the colors of your picture and only evens out the lighting.
 
+## Normal map and quads
+
+**Normal map** stores the detail that is lost when polygons are removed. It is on by default and is written to both `.glb` and `.obj`.
+
+**Quads** (Mesh → Topology) are built with [Instant Meshes](https://github.com/wjakob/instant-meshes) (BSD 3-Clause) through PyNanoInstantMeshes. Only the `.obj` file keeps them, because glTF stores triangles. Some triangles remain: where a hole had to be closed and where a UV seam crosses a quad. Quads are weaker than triangles on sharp edges and small parts such as thin tubes and rings, so use about 100,000 faces for detailed objects, or stay with triangles if you do not plan to edit the model.
+
+**Rebuild mesh** takes the color from the finished texture, so it cannot add color detail that is not there. Models made before this feature are rebuilt from their own faces and get no normal map.
+
 ## Tips
 
 - **Out of video memory:** close games, choose a smaller profile, or lower Octree Resolution.
@@ -101,6 +110,7 @@ backend/
   imaging.py           background, shadow lift, gamma
   meshops.py           decimation, smoothing, UV, baking, export
   raster.py            Numba rasterizer
+  postprocess.py       normal map baking, quads, data for Rebuild mesh
   shell.py             closed outer surface for TRELLIS.2
   upscale.py           Real-ESRGAN for the painted views
   engines/             hunyuan.py, trellis.py, trellis2.py, dinov3.py, spar3d.py

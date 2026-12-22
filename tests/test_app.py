@@ -91,6 +91,85 @@ class Mesh(unittest.TestCase):
             self.assertIsNotNone(loaded.visual.material.metallicRoughnessTexture)
 
 
+class PostProcess(unittest.TestCase):
+    @staticmethod
+    def bumpy():
+        import trimesh
+        ball = trimesh.creation.icosphere(6)
+        v = np.asarray(ball.vertices)
+        return v * (1 + 0.01 * np.sin(25 * v[:, :1])), np.asarray(ball.faces)
+
+    def test_normal_map_restores_detail(self):
+        """A coarse ball gets the bumps of the dense one, and no normal looks into the surface."""
+        import trimesh
+        from backend import meshops, postprocess
+        dense = postprocess.Detail.of(*self.bumpy())
+        ball = trimesh.creation.icosphere(3)
+        v, f, uv = meshops.unwrap(ball.vertices, ball.faces)
+        blank = Image.new("RGB", (512, 512), "white")
+        mesh = meshops.smooth_normals(meshops.textured(v, f, uv, blank), 180)
+        image = np.asarray(postprocess.bake_normals(mesh, dense, 512)).astype(float) / 127.5 - 1
+        self.assertGreater(image[..., 2].min(), 0)
+        self.assertGreater(np.abs(image[..., :2]).max(), 0.1)
+
+    def test_quads(self):
+        from backend import postprocess
+        import trimesh
+        v, f = self.bumpy()
+        nv, nf, count = postprocess.quads(postprocess.Detail.of(v, f), 4000)
+        self.assertGreater(2 * count, 0.9 * len(nf))
+        self.assertLess(abs(len(nf) - 4000), 1000)
+        a, b = nf[0:2 * count:2], nf[1:2 * count:2]
+        self.assertTrue((a[:, 0] == b[:, 0]).all() and (a[:, 2] == b[:, 1]).all())
+        mesh = trimesh.Trimesh(nv, nf, process=False)
+        self.assertGreater(mesh.volume, 3.9)                # a ball is 4.19, so it faces outwards
+        self.assertLess(np.abs(np.linalg.norm(nv, axis=1) - 1).max(), 0.03)
+
+    def test_inside_of_an_open_surface_is_closed(self):
+        """Quads must not be wasted on the inner side when the mesh has an opening."""
+        import trimesh
+        from backend import postprocess
+        ball = trimesh.creation.icosphere(5)
+        v, f = np.asarray(ball.vertices), np.asarray(ball.faces)
+        f = f[v[f].mean(axis=1)[:, 2] < 0.8]
+        mesh = trimesh.Trimesh(*postprocess.inflate(v, f, 0.03, 0.015))
+        self.assertTrue(mesh.is_watertight)
+        self.assertGreater(mesh.volume, 3.8)
+        self.assertLess(mesh.area, 14.5)                    # both sides would be 25
+
+    def test_fill_holes(self):
+        import trimesh
+        from backend import postprocess
+        ball = trimesh.creation.icosphere(3)
+        v, f = np.asarray(ball.vertices), np.asarray(ball.faces)
+        nv, patch = postprocess.fill_holes(v, f[~(f == 0).any(1)])
+        whole = trimesh.Trimesh(nv, np.concatenate([f[~(f == 0).any(1)], patch]))
+        self.assertTrue(whole.is_watertight and whole.is_winding_consistent)
+
+    def test_detail_survives_saving(self):
+        from backend import postprocess
+        detail = postprocess.Detail.of(*self.bumpy())
+        with tempfile.TemporaryDirectory() as folder:
+            detail.save(Path(folder) / "detail.npz")
+            again = postprocess.Detail.load(Path(folder) / "detail.npz")
+        self.assertLess(np.abs(again.vertices - detail.vertices).max(), 1e-3)
+        self.assertGreater((again.normals * detail.normals).sum(1).min(), 0.99)
+
+    def test_obj_keeps_quads(self):
+        import zipfile
+        import trimesh
+        from backend import meshops
+        v = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0]], float)
+        f = np.array([[0, 1, 2], [0, 2, 3], [1, 4, 2]])
+        mesh = meshops.textured(v, f, v[:, :2] / 2, Image.new("RGB", (4, 4)))
+        with tempfile.TemporaryDirectory() as folder:
+            files = meshops.export(mesh, Path(folder), quads=1)
+            with zipfile.ZipFile(Path(folder) / files["obj"]) as z:
+                faces = [x.split()[1:] for x in z.read("model.obj").decode().splitlines() if x.startswith("f ")]
+        self.assertEqual([len(x) for x in faces], [4, 3])
+        self.assertEqual(len({c.split("/")[0] for x in faces for c in x}), 5)
+
+
 class Trellis2(unittest.TestCase):
     """The PyTorch replacements for the compiled extensions."""
 
@@ -113,7 +192,7 @@ class Trellis2(unittest.TestCase):
         unit = np.asarray(ball.vertices)
         outer = unit[unit[:, 2] < 0.9995]                   # a gap about 4 cells wide
         points = np.concatenate([outer, unit * 0.95])
-        v, f, outside = shell.outer_shell(points, 2 / 100, 3000)
+        v, f, outside = shell.outer_shell(points, 2 / 100)
         self.assertTrue(outside[:len(outer)].all())
         self.assertFalse(outside[len(outer):].any())
         v, f = meshops.process_geometry(v, f, 3000, 0)

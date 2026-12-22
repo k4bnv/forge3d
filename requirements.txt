@@ -19,6 +19,7 @@ trimesh==4.6.10
 pymeshlab==2025.7
 xatlas==0.0.10
 fast-simplification==0.2.0
+PyNanoInstantMeshes==0.0.3
 pygltflib==1.16.4
 plyfile==1.1
 # --- diffusion stack ---

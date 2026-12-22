@@ -222,25 +222,55 @@ def to_glb(mesh: trimesh.Trimesh) -> bytes:
     return trimesh.exchange.gltf.export_glb(trimesh.Scene(mesh), include_normals=True)
 
 
-def export(mesh: trimesh.Trimesh, folder: Path, name: str = "model") -> dict[str, str]:
-    """Write model.glb and model_obj.zip (obj + mtl + png)."""
+def _obj(mesh: trimesh.Trimesh, name: str, quads: int) -> tuple[str, str, dict[str, Image.Image]]:
+    """OBJ text, MTL text and the images. Vertices are welded, so seams stay joined in editors."""
+    v, f, uv = np.asarray(mesh.vertices), np.asarray(mesh.faces), np.asarray(mesh.visual.uv)
+    _, first, weld = np.unique(np.round(v * 1e6).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    _, uv_first, uv_weld = np.unique(np.round(uv * 1e7).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    ids = np.stack([weld.reshape(-1), uv_weld.reshape(-1), np.arange(len(v))], 1) + 1
+    lines = [f"mtllib {name}.mtl", f"o {name}"]
+    lines += ["v %.6f %.6f %.6f" % tuple(x) for x in v[first].tolist()]
+    lines += ["vt %.7f %.7f" % tuple(x) for x in uv[uv_first].tolist()]
+    lines += ["vn %.4f %.4f %.4f" % tuple(x) for x in np.asarray(mesh.vertex_normals).tolist()]
+    lines.append(f"usemtl {name}")
+    corners = ids[f]                                    # face, corner, (v, vt, vn)
+    a, b = corners[0:2 * quads:2], corners[1:2 * quads:2]
+    # the halves of a quad are (0, 1, 2) and (0, 2, 3); a UV seam on the diagonal keeps them apart
+    whole = (a[:, 0, :2] == b[:, 0, :2]).all(1) & (a[:, 2, :2] == b[:, 1, :2]).all(1)
+    lines += ["f %d/%d/%d %d/%d/%d %d/%d/%d %d/%d/%d" % tuple(x)
+              for x in np.concatenate([a, b[:, 2:]], 1)[whole].reshape(-1, 12).tolist()]
+    rest = np.concatenate([a[~whole], b[~whole], corners[2 * quads:]])
+    lines += ["f %d/%d/%d %d/%d/%d %d/%d/%d" % tuple(x) for x in rest.reshape(-1, 9).tolist()]
+
+    m, images = mesh.visual.material, {}
+    mtl = [f"newmtl {name}", "Ns 50", "illum 2"]
+    if m.baseColorTexture is None:
+        mtl.append("Kd %.3f %.3f %.3f" % tuple(np.asarray(m.baseColorFactor[:3]) / 255))
+    else:
+        images[f"{name}_color.png"] = m.baseColorTexture
+        mtl += ["Kd 1 1 1", f"map_Kd {name}_color.png"]
+    if m.metallicRoughnessTexture is not None:
+        _, rough, metal = m.metallicRoughnessTexture.convert("RGB").split()
+        images[f"{name}_roughness.png"], images[f"{name}_metallic.png"] = rough, metal
+        mtl += [f"map_Pr {name}_roughness.png", f"map_Pm {name}_metallic.png"]
+    if m.normalTexture is not None:
+        images[f"{name}_normal.png"] = m.normalTexture
+        mtl += [f"norm {name}_normal.png", f"map_Bump -bm 1.0 {name}_normal.png"]
+    return "\n".join(lines) + "\n", "\n".join(mtl) + "\n", images
+
+
+def export(mesh: trimesh.Trimesh, folder: Path, name: str = "model", quads: int = 0) -> dict[str, str]:
+    """Write model.glb and model_obj.zip (obj + mtl + png). Only OBJ can store quads."""
     folder.mkdir(parents=True, exist_ok=True)
     glb = folder / f"{name}.glb"
     glb.write_bytes(to_glb(mesh))
-    obj_mesh = mesh.copy()
-    obj_mesh.vertex_normals = np.asarray(mesh.vertex_normals)
-    if isinstance(obj_mesh.visual.material, trimesh.visual.material.PBRMaterial):
-        tex = obj_mesh.visual.material.baseColorTexture
-        factor = obj_mesh.visual.material.baseColorFactor
-        obj_mesh.visual.material = trimesh.visual.material.SimpleMaterial(
-            image=tex, diffuse=[255, 255, 255, 255] if tex is not None else factor, name=name)
-    text, files = trimesh.exchange.obj.export_obj(
-        obj_mesh, include_normals=True, include_texture=True, return_texture=True, mtl_name=f"{name}.mtl")
+    text, mtl, images = _obj(mesh, name, quads)
     archive = folder / f"{name}_obj.zip"
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{name}.obj", text)
-        for fname, data in files.items():
-            z.writestr(fname, data)
-    archive.write_bytes(buf.getvalue())
+        z.writestr(f"{name}.mtl", mtl)
+        for file, image in images.items():
+            buf = io.BytesIO()
+            image.save(buf, "PNG")
+            z.writestr(zipfile.ZipInfo(file), buf.getvalue(), zipfile.ZIP_STORED)
     return {"glb": glb.name, "obj": archive.name}

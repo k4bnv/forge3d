@@ -62,6 +62,15 @@ def decimation():
     return f"{len(s.faces)} -> {len(f)} faces"
 
 
+def quads():
+    import numpy as np
+    import trimesh
+    from backend import postprocess
+    s = trimesh.creation.icosphere(4)
+    detail = postprocess.Detail.of(np.asarray(s.vertices), np.asarray(s.faces))
+    return f"{postprocess.quads(detail, 2000)[2]} quads"
+
+
 def rasterizer():
     import numpy as np
     from backend import raster
@@ -80,6 +89,6 @@ def packages():
 
 if __name__ == "__main__":
     for title, fn in [("CUDA", cuda), ("xformers", attention), ("sparse conv (TRELLIS)", sparse),
-                      ("TRELLIS.2 code", trellis2), ("pymeshlab", decimation), ("CPU rasterizer", rasterizer), ("packages", packages)]:
+                      ("TRELLIS.2 code", trellis2), ("pymeshlab", decimation), ("Instant Meshes", quads), ("CPU rasterizer", rasterizer), ("packages", packages)]:
         check(title, fn)
     sys.exit(1 if failed else 0)

@@ -27,6 +27,8 @@ def stages_for(job: dict) -> list[str]:
         paint.insert(3, hunyuan.SHARPEN)
     if job["action"] == "paint":
         return paint + [EXPORT]
+    if job["action"] == "rebuild":
+        return [POST, EXPORT]
     if job["engine"] == "hunyuan3d":
         return hunyuan.SHAPE_STAGES + [POST] + (paint if p["texture"] else []) + [EXPORT]
     if job["engine"] == "trellis2":
@@ -58,7 +60,7 @@ class Runner:
 
     def run(self, job: dict) -> dict:
         from PIL import Image
-        from . import meshops
+        from . import meshops, postprocess
         from .engines.base import Context
 
         ctx = Context(self.send, self.cancel, stages_for(job))
@@ -66,11 +68,20 @@ class Runner:
         p, out = job["params"], Path(job["out"])
         image = Image.open(job["image"]).convert("RGBA")
         t0 = time.time()
+        self.detail, self.quads = None, 0
 
-        if job["action"] == "paint":
-            data = np.load(job["geometry"])
+        if job["action"] in ("paint", "rebuild"):
+            source = Path(job["source"])
+            data = np.load(source / "geometry.npz")
             v, f = data["v"], data["f"]
+            self.quads = int(data["quads"]) if "quads" in data else 0
+            if (source / "detail.npz").exists():
+                self.detail = postprocess.Detail.load(source / "detail.npz")
+        if job["action"] == "paint":
             mesh = meshops.textured(*self.engine("hunyuan3d", ctx).paint(v, f, image, p))
+        elif job["action"] == "rebuild":
+            ctx.stage(POST)
+            mesh, v, f = self.rebuild(source, v, f, p, ctx)
         else:
             engine = self.engine(job["engine"], ctx)
             raw = engine.shape(image, p)
@@ -84,11 +95,18 @@ class Runner:
 
         ctx.stage(EXPORT)
         mesh = meshops.smooth_normals(mesh, p["smooth_angle"])
+        material = mesh.visual.material
+        if p["normal_map"] and self.detail and material.baseColorTexture is not None and material.normalTexture is None:
+            ctx.progress(0.1, "baking the normal map")
+            material.normalTexture = postprocess.bake_normals(mesh, self.detail, int(p["texture_size"]))
+            ctx.check()
         ctx.progress(0.5)
-        files = meshops.export(mesh, out)
-        np.savez_compressed(out / "geometry.npz", v=v.astype(np.float32), f=f.astype(np.int32))
+        files = meshops.export(mesh, out, quads=self.quads)
+        np.savez_compressed(out / "geometry.npz", v=v.astype(np.float32), f=f.astype(np.int32), quads=self.quads)
+        if self.detail:
+            self.detail.save(out / "detail.npz")
         meta = {"id": job["id"], "engine": job["engine"], "action": job["action"], "params": p,
-                "faces": len(mesh.faces), "vertices": len(mesh.vertices), "files": files,
+                "faces": len(mesh.faces), "vertices": len(mesh.vertices), "files": files, "quads": self.quads,
                 "textured": getattr(mesh.visual.material, "baseColorTexture", None) is not None,
                 "seconds": round(time.time() - t0, 1), "created": time.time()}
         (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -96,42 +114,82 @@ class Runner:
         ctx.log(f"Done in {meta['seconds']:.0f} s: {meta['faces']:,} faces", "ok")
         return meta
 
-    def finish(self, raw, p: dict, ctx):
-        """Clean, decimate, unwrap and bake whatever the engine returned."""
-        from . import meshops
+    def simplify(self, v, f, p: dict, ctx):
+        """Bring the mesh to the chosen size and topology."""
+        from . import meshops, postprocess
         target, smooth = int(p["target_faces"]), int(p["taubin"])
-        points = colors = None
-        cell = 0.0
-        if raw.mesh is not None:
-            meshops.normalize_size(raw.mesh)
-            src_v, src_f = np.asarray(raw.mesh.vertices), np.asarray(raw.mesh.faces)
-            v, f = meshops.process_geometry(src_v, src_f, target, smooth, ctx.log)
-            if not p["texture"]:
-                return meshops.plain(v, f), v, f
-            if len(src_f) <= target and smooth == 0:
-                return raw.mesh, v, f       # keeps SPAR3D's own UVs and normal map
-            ctx.progress(0.4, "transferring color")
-            points, colors = meshops.sample_surface(raw.mesh, 1_500_000)
+        if p["topology"] == "triangles":
+            self.quads = 0
+            return meshops.process_geometry(v, f, target, smooth, ctx.log)
+        ctx.progress(0.2, "building quads")
+        v, f, self.quads = postprocess.quads(self.detail, target, ctx.log)
+        ctx.check()
+        return meshops.taubin(v, f, smooth)
+
+    def rebuild(self, source: Path, v, f, p: dict, ctx):
+        """New topology for a finished model. The color comes from its own texture."""
+        import trimesh
+        from . import meshops, postprocess
+        if self.detail is None:
+            ctx.log("This model was made before detail was saved. Its own faces are used, without a normal map", "warn")
+            self.detail = postprocess.Detail.of(v, f)
+            v, f = self.simplify(v, f, p, ctx)
+            self.detail = None
         else:
-            src = meshops.normalized(raw.vertices)
-            faces, outside = raw.faces, slice(None)
-            shape = src
-            if raw.cell:
-                from .shell import outer_shell
-                cell = raw.cell * 2 / np.ptp(raw.vertices, axis=0).max()
-                shape, faces, outside = outer_shell(src, cell, target, ctx.log, ctx.check)
-            v, f = meshops.process_geometry(shape, faces, target, smooth, ctx.log)
-            if raw.vertex_colors is not None and p["texture"]:
-                points, colors = src[outside], raw.vertex_colors[outside]
-        if points is None:
+            v, f = self.simplify(self.detail.vertices, self.detail.faces, p, ctx)
+        old = next(iter(trimesh.load(source / "model.glb", process=False).geometry.values()))
+        if old.visual.material.baseColorTexture is None:
             return meshops.plain(v, f), v, f
+        return self.bake(v, f, *postprocess.texels(old), p, ctx), v, f
+
+    def bake(self, v, f, points, colors, cell: float, p: dict, ctx):
+        from . import meshops
         ctx.check()
         ctx.progress(0.5, "UV unwrap (xatlas)")
         uv_v, uv_f, uv = meshops.unwrap(v, f)
         ctx.check()
         ctx.progress(0.8, "baking texture")
         image, surface = meshops.bake_from_points(uv_v, uv_f, uv, points, colors, int(p["texture_size"]), cell)
-        return meshops.textured(uv_v, uv_f, uv, image, surface=surface), v, f
+        return meshops.textured(uv_v, uv_f, uv, image, surface=surface)
+
+    def finish(self, raw, p: dict, ctx):
+        """Clean, decimate, unwrap and bake whatever the engine returned."""
+        from . import meshops
+        from .postprocess import Detail
+        target, smooth = int(p["target_faces"]), int(p["taubin"])
+        triangles = p["topology"] == "triangles"
+        points = colors = None
+        cell = 0.0
+        if raw.mesh is not None:
+            meshops.normalize_size(raw.mesh)
+            src_v, src_f = np.asarray(raw.mesh.vertices), np.asarray(raw.mesh.faces)
+            self.detail = Detail.of(*meshops.clean(src_v, src_f), target)
+            v, f = self.simplify(src_v, src_f, p, ctx)
+            if not p["texture"]:
+                return meshops.plain(v, f), v, f
+            if len(src_f) <= target and smooth == 0 and triangles:
+                return raw.mesh, v, f       # keeps SPAR3D's own UVs and normal map
+            ctx.progress(0.4, "transferring color")
+            points, colors = meshops.sample_surface(raw.mesh, 1_500_000)
+        else:
+            src = meshops.normalized(raw.vertices)
+            outside = slice(None)
+            if raw.cell:
+                from .shell import outer_shell
+                cell = raw.cell * 2 / np.ptp(raw.vertices, axis=0).max()
+                shape, faces, outside = outer_shell(src, cell, ctx.log, ctx.check)
+                self.detail = Detail.of(shape, faces, target)
+                ctx.check()
+                v, f = self.simplify(self.detail.vertices, self.detail.faces, p, ctx)
+            else:
+                self.detail = Detail.of(*meshops.clean(src, raw.faces), target)
+                ctx.check()
+                v, f = self.simplify(src, raw.faces, p, ctx)
+            if raw.vertex_colors is not None and p["texture"]:
+                points, colors = src[outside], raw.vertex_colors[outside]
+        if points is None:
+            return meshops.plain(v, f), v, f
+        return self.bake(v, f, points, colors, cell, p, ctx), v, f
 
 
 def main(inbox, outbox, cancel) -> None:

@@ -433,6 +433,8 @@ class Params(BaseModel):
     upscale: bool = True
     taubin: int = Field(0, ge=0, le=50)
     smooth_angle: float = Field(45, ge=0, le=180)
+    topology: Literal["triangles", "quads"] = "triangles"
+    normal_map: bool = True
 
 
 class Generate(BaseModel):
@@ -444,6 +446,11 @@ class Generate(BaseModel):
 class Repaint(BaseModel):
     source: str
     prepare: Prepare | None = None
+    params: Params
+
+
+class Rebuild(BaseModel):
+    source: str
     params: Params
 
 
@@ -462,6 +469,9 @@ class Remove(BaseModel):
 
 class Token(BaseModel):
     token: str = Field("", max_length=200)
+
+
+KEPT = ("variant", "steps", "guidance", "octree", "resolution", "seed", "texture", "delight", "upscale")
 
 
 def check_id(value: str) -> str:
@@ -574,8 +584,26 @@ def repaint(req: Repaint) -> dict:
     uid, out = new_output(image)
     engine = json.loads((src / "meta.json").read_text(encoding="utf-8"))["engine"]
     jobs.submit({"id": uid, "action": "paint", "engine": engine, "params": req.params.model_dump(),
-                 "geometry": str(src / "geometry.npz"), "image": str(out / "input.png"), "out": str(out)},
+                 "source": str(src), "image": str(out / "input.png"), "out": str(out)},
                 paint_components(req.params.model_dump()))
+    return {"id": uid}
+
+
+@app.post("/api/rebuild")
+def rebuild(req: Rebuild) -> dict:
+    """New topology, normal map and texture size for a finished model, without generating it again."""
+    from PIL import Image
+    src = OUTPUTS / check_id(req.source)
+    if not (src / "geometry.npz").exists():
+        raise HTTPException(404, "This model has no saved geometry")
+    if jobs.active:
+        raise HTTPException(409, "A generation is already running")
+    uid, out = new_output(Image.open(src / "input.png"))
+    old = json.loads((src / "meta.json").read_text(encoding="utf-8"))
+    # what the model was generated with stays, only the mesh settings are new
+    params = {**req.params.model_dump(), **{k: old["params"][k] for k in KEPT if k in old["params"]}}
+    jobs.submit({"id": uid, "action": "rebuild", "engine": old["engine"], "params": params,
+                 "source": str(src), "image": str(out / "input.png"), "out": str(out)}, [])
     return {"id": uid}
 
 

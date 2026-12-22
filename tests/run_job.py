@@ -13,7 +13,7 @@ if __name__ == "__main__":
     engine, path, extra = sys.argv[1], sys.argv[2], dict(a.split("=", 1) for a in sys.argv[3:])
     size = int(extra.pop("profile", 8))
     preset = profiles.presets(size)[extra.pop("preset", "balanced")]
-    params = {"variant": "turbo", "seed": 42, "delight": True, "smooth_angle": 45.0,
+    params = {"variant": "turbo", "seed": 42, "delight": True, "smooth_angle": 45.0, "topology": "triangles", "normal_map": True,
               **preset["common"], **preset[engine]}
     lift, background = float(extra.pop("lift", 0)), extra.pop("background", "auto")
     params.update({k: json.loads(v) if v[0] in "0123456789tf" and v not in ("turbo", "full") else v
